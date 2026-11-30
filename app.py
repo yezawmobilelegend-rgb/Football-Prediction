@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V8.6 (League Performance Analytics Included)
+"""Professional Football Prediction Dashboard V8.7
+(League Performance Analytics + UTC Multi-Day Live Football API Lookup)
 
 Providers:
 - football-data.org v4: fixtures, recent finished results, standings
 - The Odds API v4: multi-region h2h and totals odds (on-demand per match)
-- Live Football API v1: match injuries, lineups, and available match statistics (on-demand)
+- Live Football API v1: match injuries, lineups, and match details (on-demand)
 """
 
 import math
@@ -21,7 +22,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="Football Prediction Dashboard V8.6",
+    page_title="Football Prediction Dashboard V8.7",
     page_icon="⚽",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -31,12 +32,9 @@ UTC = timezone.utc
 LOCAL_TZ = ZoneInfo("Asia/Yangon")
 FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
-LIVE_FOOTBALL_API_BASES = [
-    "https://live-football-api.com/api/v1",
-    "https://api.live-football-api.com/v1",
-]
+LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v8.6-analytics"
+MODEL_VERSION = "elo-dixon-coles-v8.7-analytics"
 DIXON_COLES_RHO = -0.05
 HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ATTACK_POWER = 0.65
@@ -79,6 +77,8 @@ TEAM_ALIASES: Dict[str, str] = {
     "ipswichtown": "ipswich",
     "ipswich": "ipswich",
     "southampton": "southampton",
+    "coventrycity": "coventry",
+    "coventry": "coventry",
     "realmadrid": "realmadrid",
     "realmadridef": "realmadrid",
     "barcelona": "barcelona",
@@ -151,9 +151,35 @@ TEAM_ALIASES: Dict[str, str] = {
     "napoli": "napoli",
     "juventus": "juventus",
     "lazio": "lazio",
+    "sslazio": "lazio",
     "atalanta": "atalanta",
+    "atalantabc": "atalanta",
     "fiorentina": "fiorentina",
+    "acffiorentina": "fiorentina",
     "bologna": "bologna",
+    "bolognafc1909": "bologna",
+    "uslecce": "lecce",
+    "lecce": "lecce",
+    "torino": "torino",
+    "torinofc": "torino",
+    "udinese": "udinese",
+    "udinesecalcio": "udinese",
+    "genoa": "genoa",
+    "genoacfc": "genoa",
+    "cagliari": "cagliari",
+    "cagliaricalcio": "cagliari",
+    "hellasverona": "verona",
+    "verona": "verona",
+    "parma": "parma",
+    "parmacalcio1913": "parma",
+    "como": "como",
+    "como1907": "como",
+    "venezia": "venezia",
+    "veneziafc": "venezia",
+    "empoli": "empoli",
+    "empolifc": "empoli",
+    "monza": "monza",
+    "acmonza": "monza",
     "parissaintgermain": "psg",
     "psg": "psg",
     "olympiquelyonnais": "lyon",
@@ -217,14 +243,14 @@ def local_datetime(value: Any) -> str:
 def normalize_team(name: Any) -> str:
     text = unicodedata.normalize("NFKD", str(name or "").lower())
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    text = re.sub(r"\b(fc|afc|cf|ssc|sc|club|1\.|04|05)\b", " ", text)
+    text = re.sub(r"\b(fc|afc|cf|ssc|sc|us|bc|ac|as|cfc|calcio|club|1\.|04|05|1907|1909|1913)\b", " ", text)
     cleaned = re.sub(r"[^a-z0-9]", "", text)
     return TEAM_ALIASES.get(cleaned, cleaned)
 
 
 def same_team(left: Any, right: Any) -> bool:
     a, b = normalize_team(left), normalize_team(right)
-    return bool(a and b and (a == b or (len(a) > 5 and a in b) or (len(b) > 5 and b in a)))
+    return bool(a and b and (a == b or (len(a) >= 4 and a in b) or (len(b) >= 4 and b in a)))
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -273,8 +299,8 @@ def http_json(
         return response.json(), None, response_headers
     except requests.Timeout:
         return None, "API request timed out.", {}
-    except (requests.RequestException, ValueError) as exc:
-        return None, f"API/network error: {exc}", {}
+    except (requests.RequestException, ValueError):
+        return None, "Network connection error while reaching API host.", {}
 
 
 # -----------------------------
@@ -497,37 +523,30 @@ def build_value_bets(model: Dict[str, Any], odds: Dict[str, Any]) -> List[Dict[s
 
 
 # -----------------------------
-# Provider 3: Live Football API v1 team news
+# Provider 3: Live Football API v1 team news (UTC Multi-Day Lookup)
 # -----------------------------
 
 
 def live_football_get(
     api_key: str,
-    endpoints: Iterable[str],
+    endpoint: str,
     params: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[Any], Optional[str]]:
     if not api_key:
         return None, "Live Football API key is not configured."
     query_params = dict(params or {})
     query_params["api_key"] = api_key
-    last_error = "No response from Live Football API."
-
-    for base in LIVE_FOOTBALL_API_BASES:
-        for ep in endpoints:
-            clean_ep = ep.lstrip("/")
-            payload, err, _ = http_json(
-                f"{base}/{clean_ep}",
-                headers={"Accept": "application/json"},
-                params=query_params,
-            )
-            if not err and payload is not None:
-                if isinstance(payload, dict) and payload.get("error"):
-                    last_error = str(payload["error"])
-                    continue
-                return payload, None
-            if err:
-                last_error = err
-    return None, last_error
+    clean_ep = endpoint.lstrip("/")
+    payload, err, _ = http_json(
+        f"{LIVE_FOOTBALL_API_BASE}/{clean_ep}",
+        headers={"Accept": "application/json"},
+        params=query_params,
+    )
+    if err:
+        return None, err
+    if isinstance(payload, dict) and payload.get("error"):
+        return None, str(payload["error"])
+    return payload, None
 
 
 def _extract_items(payload: Any, keys: Tuple[str, ...]) -> List[Dict[str, Any]]:
@@ -551,16 +570,50 @@ def _extract_items(payload: Any, keys: Tuple[str, ...]) -> List[Dict[str, Any]]:
     return []
 
 
+def _extract_fixture_teams(item: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    teams_obj = item.get("teams") if isinstance(item.get("teams"), dict) else {}
+    h_obj = item.get("home_team") if isinstance(item.get("home_team"), dict) else (
+        item.get("home") if isinstance(item.get("home"), dict) else (
+            teams_obj.get("home") if isinstance(teams_obj.get("home"), dict) else {}
+        )
+    )
+    a_obj = item.get("away_team") if isinstance(item.get("away_team"), dict) else (
+        item.get("away") if isinstance(item.get("away"), dict) else (
+            teams_obj.get("away") if isinstance(teams_obj.get("away"), dict) else {}
+        )
+    )
+
+    f_home = (
+        h_obj.get("name")
+        or h_obj.get("team_name")
+        or (item.get("home_team") if isinstance(item.get("home_team"), str) else None)
+        or (item.get("home") if isinstance(item.get("home"), str) else None)
+        or item.get("home_name")
+        or item.get("homeTeam")
+    )
+    f_away = (
+        a_obj.get("name")
+        or a_obj.get("team_name")
+        or (item.get("away_team") if isinstance(item.get("away_team"), str) else None)
+        or (item.get("away") if isinstance(item.get("away"), str) else None)
+        or item.get("away_name")
+        or item.get("awayTeam")
+    )
+    return f_home, f_away
+
+
 @st.cache_data(ttl=900, show_spinner=False)
 def fetch_live_football_team_news(
     api_key: str,
     league_slug: str,
-    kickoff_date: str,
+    utc_date_str: str,
+    local_date_str: str,
     home_name: str,
     away_name: str,
 ) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "match_id": None,
+        "matched_date": None,
         "fixture": {},
         "injuries": [],
         "lineups": [],
@@ -571,31 +624,50 @@ def fetch_live_football_team_news(
         result["errors"].append("Live Football API key is not configured.")
         return result
 
-    fixtures_payload, fixture_err = live_football_get(
-        api_key,
-        endpoints=("fixtures", "matches", "events"),
-        params={"league": league_slug, "date": kickoff_date},
-    )
-    if fixture_err:
-        result["errors"].append(f"Fixtures lookup: {fixture_err}")
+    candidate_dates: List[str] = []
+    for d in (utc_date_str, local_date_str):
+        if d and d not in candidate_dates:
+            candidate_dates.append(d)
+    try:
+        base_dt = datetime.fromisoformat(utc_date_str).date()
+        for delta in (-1, 1):
+            d_alt = (base_dt + timedelta(days=delta)).isoformat()
+            if d_alt not in candidate_dates:
+                candidate_dates.append(d_alt)
+    except ValueError:
+        pass
 
     matched_fixture: Dict[str, Any] = {}
-    for item in _extract_items(fixtures_payload, ("fixtures", "matches", "events", "results")):
-        f_home = (
-            item.get("home_team")
-            or item.get("home")
-            or (item.get("teams", {}).get("home", {}).get("name") if isinstance(item.get("teams"), dict) else None)
-        )
-        f_away = (
-            item.get("away_team")
-            or item.get("away")
-            or (item.get("teams", {}).get("away", {}).get("name") if isinstance(item.get("teams"), dict) else None)
-        )
-        if same_team(home_name, f_home) and same_team(away_name, f_away):
-            matched_fixture = item
+    matched_date_used: Optional[str] = None
+    last_lookup_err: Optional[str] = None
+
+    for c_date in candidate_dates:
+        for query_params in (
+            {"date": c_date, "lang": "en"},
+            {"date": c_date, "league": league_slug, "lang": "en"},
+        ):
+            matches_payload, matches_err = live_football_get(
+                api_key,
+                endpoint="matches",
+                params=query_params,
+            )
+            if matches_err:
+                last_lookup_err = matches_err
+                continue
+
+            for item in _extract_items(matches_payload, ("matches", "fixtures", "events", "results")):
+                f_home, f_away = _extract_fixture_teams(item)
+                if same_team(home_name, f_home) and same_team(away_name, f_away):
+                    matched_fixture = item
+                    matched_date_used = c_date
+                    break
+            if matched_fixture:
+                break
+        if matched_fixture:
             break
 
     result["fixture"] = matched_fixture
+    result["matched_date"] = matched_date_used
     match_id = (
         matched_fixture.get("id")
         or matched_fixture.get("match_id")
@@ -603,40 +675,32 @@ def fetch_live_football_team_news(
     )
     result["match_id"] = match_id
 
-    detail_params: Dict[str, Any] = {"league": league_slug, "date": kickoff_date}
-    if match_id is not None:
-        detail_params["match_id"] = match_id
-        detail_params["id"] = match_id
+    if not match_id:
+        err_hint = f" ({last_lookup_err})" if last_lookup_err else ""
+        result["errors"].append(
+            f"UTC {utc_date_str} / MMT {local_date_str} ဝန်းကျင်တွင် Live Football API ၌ `{home_name} vs {away_name}` အတွက် match_id မတွေ့ရှိသေးပါ{err_hint}။"
+        )
+        return result
 
-    inj_payload, inj_err = live_football_get(
-        api_key,
-        endpoints=("injuries", "match/injuries", "fixture/injuries"),
-        params=detail_params,
-    )
+    detail_params: Dict[str, Any] = {"match_id": match_id, "lang": "en"}
+
+    inj_payload, inj_err = live_football_get(api_key, endpoint="injuries", params=detail_params)
     if inj_err:
         result["errors"].append(f"Injuries: {inj_err}")
     else:
         result["injuries"] = _extract_items(inj_payload, ("injuries", "sidelined", "absences"))
 
-    lineup_payload, lineup_err = live_football_get(
-        api_key,
-        endpoints=("lineups", "match/lineups", "fixture/lineups"),
-        params=detail_params,
-    )
+    lineup_payload, lineup_err = live_football_get(api_key, endpoint="lineups", params=detail_params)
     if lineup_err:
         result["errors"].append(f"Lineups: {lineup_err}")
     else:
         result["lineups"] = _extract_items(lineup_payload, ("lineups", "lineup", "starting_xi"))
 
-    stats_payload, stats_err = live_football_get(
-        api_key,
-        endpoints=("statistics", "stats", "match/statistics", "fixture/statistics"),
-        params=detail_params,
-    )
+    stats_payload, stats_err = live_football_get(api_key, endpoint="live_match_details", params=detail_params)
     if stats_err:
-        result["errors"].append(f"Statistics: {stats_err}")
+        result["errors"].append(f"Match details: {stats_err}")
     else:
-        result["statistics"] = _extract_items(stats_payload, ("statistics", "stats"))
+        result["statistics"] = _extract_items(stats_payload, ("statistics", "stats", "match"))
 
     return result
 
@@ -708,6 +772,8 @@ def summarize_team_news(team_news: Dict[str, Any], home_name: str, away_name: st
     )
     return {
         "has_data": has_data,
+        "match_id": team_news.get("match_id"),
+        "matched_date": team_news.get("matched_date"),
         "home_injuries": home_injuries,
         "away_injuries": away_injuries,
         "other_injuries": other_injuries,
@@ -1472,7 +1538,7 @@ def build_detailed_burmese_analysis(
 
 
 def main() -> None:
-    st.title("⚽ Football Prediction Dashboard V8.6")
+    st.title("⚽ Football Prediction Dashboard V8.7")
     st.caption(f"Model: `{MODEL_VERSION}` • Dampened Elo + Calibrated Dixon-Coles + League Performance Analytics")
 
     with st.sidebar:
@@ -1539,10 +1605,11 @@ def main() -> None:
     home_name = match.get("homeTeam", {}).get("name", "Home")
     away_name = match.get("awayTeam", {}).get("name", "Away")
     kickoff_dt = parse_datetime(match.get("utcDate"))
-    kickoff_date_str = kickoff_dt.astimezone(LOCAL_TZ).strftime("%Y-%m-%d") if kickoff_dt else utc_now().date().isoformat()
+    utc_date_str = kickoff_dt.strftime("%Y-%m-%d") if kickoff_dt else utc_now().date().isoformat()
+    local_date_str = kickoff_dt.astimezone(LOCAL_TZ).strftime("%Y-%m-%d") if kickoff_dt else utc_date_str
 
     odds_state_key = f"odds_fetched_{comp_code}"
-    live_state_key = f"live_fetched_{comp_code}_{normalize_team(home_name)}_{normalize_team(away_name)}_{kickoff_date_str}"
+    live_state_key = f"live_fetched_{comp_code}_{normalize_team(home_name)}_{normalize_team(away_name)}_{utc_date_str}"
 
     st.session_state.setdefault(odds_state_key, False)
     st.session_state.setdefault(live_state_key, False)
@@ -1555,7 +1622,10 @@ def main() -> None:
         if st.button("🩺 Fetch Live Football API", use_container_width=True):
             st.session_state[live_state_key] = True
     with col_btn3:
-        st.caption(f"Kickoff: **{local_datetime(match.get('utcDate'))}** | Standings teams loaded: **{len(standings)}**")
+        st.caption(
+            f"Kickoff: **{local_datetime(match.get('utcDate'))}** (`{utc_date_str} UTC`) | "
+            f"Standings teams loaded: **{len(standings)}**"
+        )
 
     odds_parsed: Dict[str, Any] = {
         "h2h_best": {},
@@ -1583,11 +1653,17 @@ def main() -> None:
         team_news_raw = fetch_live_football_team_news(
             lfa_key,
             lfa_slug,
-            kickoff_date_str,
+            utc_date_str,
+            local_date_str,
             home_name,
             away_name,
         )
         team_news_summary = summarize_team_news(team_news_raw, home_name, away_name)
+        if team_news_summary.get("match_id"):
+            st.caption(
+                f"Live Football API matched: `match_id={team_news_summary['match_id']}` "
+                f"(date `{team_news_summary.get('matched_date')}`)"
+            )
         for err_msg in team_news_raw.get("errors", []):
             st.caption(f"Live Football API note: {err_msg}")
 
