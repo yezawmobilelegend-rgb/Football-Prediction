@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V8.5 (Fixed Model & Calibration)
+"""Professional Football Prediction Dashboard V8.6 (League Performance Analytics Included)
 
 Providers:
 - football-data.org v4: fixtures, recent finished results, standings
-- The Odds API v4: multi-region h2h and totals odds (on-demand per match; auto on Top 10)
+- The Odds API v4: multi-region h2h and totals odds (on-demand per match)
 - Live Football API v1: match injuries, lineups, and available match statistics (on-demand)
 """
 
@@ -21,7 +21,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="Football Prediction Dashboard V8.5",
+    page_title="Football Prediction Dashboard V8.6",
     page_icon="⚽",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -36,14 +36,14 @@ LIVE_FOOTBALL_API_BASES = [
     "https://api.live-football-api.com/v1",
 ]
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v8.5-fixed"
-DIXON_COLES_RHO = -0.04
-HOME_ELO_ADVANTAGE = 60.0
-DEFAULT_ATTACK_POWER = 0.75
+MODEL_VERSION = "elo-dixon-coles-v8.6-analytics"
+DIXON_COLES_RHO = -0.05
+HOME_ELO_ADVANTAGE = 50.0
+DEFAULT_ATTACK_POWER = 0.65
+DEFAULT_CALIBRATION_SHRINK = 0.22
 MAX_GOALS = 8
 
 TEAM_ALIASES: Dict[str, str] = {
-    # England
     "arsenal": "arsenal",
     "arsenalfc": "arsenal",
     "liverpool": "liverpool",
@@ -79,7 +79,6 @@ TEAM_ALIASES: Dict[str, str] = {
     "ipswichtown": "ipswich",
     "ipswich": "ipswich",
     "southampton": "southampton",
-    # Spain
     "realmadrid": "realmadrid",
     "realmadridef": "realmadrid",
     "barcelona": "barcelona",
@@ -96,7 +95,6 @@ TEAM_ALIASES: Dict[str, str] = {
     "sevilla": "sevilla",
     "girona": "girona",
     "valencia": "valencia",
-    # Germany
     "1fckoln": "koln",
     "fckoln": "koln",
     "koln": "koln",
@@ -142,7 +140,6 @@ TEAM_ALIASES: Dict[str, str] = {
     "hamburgersv": "hamburg",
     "hamburger": "hamburg",
     "hamburg": "hamburg",
-    # Italy
     "intermilan": "inter",
     "internazionale": "inter",
     "inter": "inter",
@@ -157,7 +154,6 @@ TEAM_ALIASES: Dict[str, str] = {
     "atalanta": "atalanta",
     "fiorentina": "fiorentina",
     "bologna": "bologna",
-    # France
     "parissaintgermain": "psg",
     "psg": "psg",
     "olympiquelyonnais": "lyon",
@@ -351,7 +347,7 @@ def fixture_window(days_ahead: int = 7) -> Tuple[str, str, datetime, datetime]:
     return start.date().isoformat(), (end.date() + timedelta(days=1)).isoformat(), start, end
 
 
-def finished_window(days_back: int = 210) -> Tuple[str, str]:
+def finished_window(days_back: int = 150) -> Tuple[str, str]:
     today = utc_now().date()
     return (today - timedelta(days=days_back)).isoformat(), (today + timedelta(days=1)).isoformat()
 
@@ -704,6 +700,9 @@ def summarize_team_news(team_news: Dict[str, Any], home_name: str, away_name: st
             away_formation = formation or away_formation
             away_lineup.extend(names)
 
+    auto_inj_pen_h = clamp(len(home_injuries) * 0.025, 0.0, 0.20)
+    auto_inj_pen_a = clamp(len(away_injuries) * 0.025, 0.0, 0.20)
+
     has_data = bool(
         home_injuries or away_injuries or other_injuries or home_lineup or away_lineup or team_news.get("fixture")
     )
@@ -716,16 +715,17 @@ def summarize_team_news(team_news: Dict[str, Any], home_name: str, away_name: st
         "away_lineup": away_lineup,
         "home_formation": home_formation,
         "away_formation": away_formation,
+        "auto_inj_pen_h": auto_inj_pen_h,
+        "auto_inj_pen_a": auto_inj_pen_a,
     }
 
 
 # -----------------------------
-# Model: Elo + Venue xG + Dixon-Coles
+# Model: Dampened Elo + Venue xG + Dixon-Coles + Calibration
 # -----------------------------
 
 
 def _dixon_coles_tau(x: int, y: int, lam_x: float, lam_y: float, rho: float) -> float:
-    # For negative rho, low-scoring draws (0-0, 1-1) get slight boost and (0-1, 1-0) slight reduction
     if x == 0 and y == 0:
         return max(0.05, 1.0 + lam_x * lam_y * abs(rho))
     if x == 0 and y == 1:
@@ -778,7 +778,7 @@ def build_ratings_and_xg_stats(
             act_h, act_a = 0.5, 0.5
 
         goal_diff_mult = math.log(abs(hg_f - ag_f) + 1.0) + 1.0
-        k_factor = 22.0 * goal_diff_mult
+        k_factor = 18.0 * goal_diff_mult
         elo[h_key] = h_elo + k_factor * (act_h - exp_h)
         elo[a_key] = a_elo + k_factor * (act_a - exp_a)
 
@@ -794,7 +794,7 @@ def build_ratings_and_xg_stats(
         all_home_goals.append(hg_f)
         all_away_goals.append(ag_f)
 
-    league_home_avg = float(np.mean(all_home_goals)) if all_home_goals else 1.50
+    league_home_avg = float(np.mean(all_home_goals)) if all_home_goals else 1.48
     league_away_avg = float(np.mean(all_away_goals)) if all_away_goals else 1.18
 
     return {
@@ -804,8 +804,8 @@ def build_ratings_and_xg_stats(
         "home_ga": home_ga,
         "away_gf": away_gf,
         "away_ga": away_ga,
-        "league_home_avg": max(0.8, league_home_avg),
-        "league_away_avg": max(0.6, league_away_avg),
+        "league_home_avg": max(0.85, league_home_avg),
+        "league_away_avg": max(0.70, league_away_avg),
         "attack_power": attack_power,
     }
 
@@ -815,7 +815,32 @@ def _team_venue_rate(values: List[float], fallback: float, window: int = 12) -> 
         return fallback
     recent = values[-window:]
     weights = np.linspace(0.65, 1.0, len(recent))
-    return float(np.average(recent, weights=weights))
+    weighted_avg = float(np.average(recent, weights=weights))
+    prior_weight = 4.0
+    return (weighted_avg * len(recent) + fallback * prior_weight) / (len(recent) + prior_weight)
+
+
+def calibrate_probabilities(
+    home_win: float,
+    draw: float,
+    away_win: float,
+    over25: float,
+    under25: float,
+    shrink: float = DEFAULT_CALIBRATION_SHRINK,
+) -> Tuple[float, float, float, float, float]:
+    s = clamp(shrink, 0.0, 0.55)
+    cal_h = (1.0 - s) * home_win + s * 0.37
+    cal_d = (1.0 - s) * draw + s * 0.27
+    cal_a = (1.0 - s) * away_win + s * 0.36
+    tot_1x2 = cal_h + cal_d + cal_a
+    cal_h, cal_d, cal_a = cal_h / tot_1x2, cal_d / tot_1x2, cal_a / tot_1x2
+
+    cal_o = (1.0 - s) * over25 + s * 0.50
+    cal_u = (1.0 - s) * under25 + s * 0.50
+    tot_ou = cal_o + cal_u
+    cal_o, cal_u = cal_o / tot_ou, cal_u / tot_ou
+
+    return cal_h, cal_d, cal_a, cal_o, cal_u
 
 
 def predict_match(
@@ -830,6 +855,7 @@ def predict_match(
     odds_parsed: Optional[Dict[str, Any]] = None,
     injury_penalty_home: float = 0.0,
     injury_penalty_away: float = 0.0,
+    calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
 ) -> Dict[str, Any]:
     h_key, a_key = normalize_team(home_name), normalize_team(away_name)
     elo_map = ratings_data["elo"]
@@ -846,16 +872,15 @@ def predict_match(
     a_att_rate = _team_venue_rate(ratings_data["away_gf"].get(a_key, []), league_a_avg)
     a_def_rate = _team_venue_rate(ratings_data["away_ga"].get(a_key, []), league_h_avg)
 
-    h_att_idx = clamp((h_att_rate / league_h_avg) ** atk_pow, 0.55, 1.65)
-    a_def_idx = clamp((a_def_rate / league_h_avg) ** atk_pow, 0.55, 1.65)
-    a_att_idx = clamp((a_att_rate / league_a_avg) ** atk_pow, 0.55, 1.65)
-    h_def_idx = clamp((h_def_rate / league_a_avg) ** atk_pow, 0.55, 1.65)
+    h_att_idx = clamp((h_att_rate / league_h_avg) ** atk_pow, 0.65, 1.48)
+    a_def_idx = clamp((a_def_rate / league_h_avg) ** atk_pow, 0.65, 1.48)
+    a_att_idx = clamp((a_att_rate / league_a_avg) ** atk_pow, 0.65, 1.48)
+    h_def_idx = clamp((h_def_rate / league_a_avg) ** atk_pow, 0.65, 1.48)
 
-    # Elo strength ratio calibrated around 400-point scale with damped exponent for goal rates
-    elo_diff = (h_elo + HOME_ELO_ADVANTAGE) - a_elo
+    elo_diff = clamp((h_elo + HOME_ELO_ADVANTAGE) - a_elo, -320.0, 320.0)
     strength_ratio = 10.0 ** (elo_diff / 400.0)
-    elo_h_factor = clamp(strength_ratio ** 0.35, 0.65, 1.55)
-    elo_a_factor = clamp(strength_ratio ** (-0.35), 0.60, 1.45)
+    elo_h_factor = clamp(strength_ratio ** 0.22, 0.78, 1.32)
+    elo_a_factor = clamp(strength_ratio ** (-0.22), 0.76, 1.28)
 
     rest_days_h: Optional[float] = None
     rest_days_a: Optional[float] = None
@@ -865,26 +890,26 @@ def predict_match(
         if h_key in last_played:
             rest_days_h = (kickoff_dt - last_played[h_key]).total_seconds() / 86400.0
             if rest_days_h < 3.5:
-                rest_mult_h = 0.93
+                rest_mult_h = 0.94
         if a_key in last_played:
             rest_days_a = (kickoff_dt - last_played[a_key]).total_seconds() / 86400.0
             if rest_days_a < 3.5:
-                rest_mult_a = 0.93
+                rest_mult_a = 0.94
 
-    tac_mult_h = math.exp(home_tactical_adj * 0.08)
-    tac_mult_a = math.exp(away_tactical_adj * 0.08)
-    inj_mult_h = clamp(1.0 - injury_penalty_home, 0.65, 1.0)
-    inj_mult_a = clamp(1.0 - injury_penalty_away, 0.65, 1.0)
+    tac_mult_h = math.exp(home_tactical_adj * 0.07)
+    tac_mult_a = math.exp(away_tactical_adj * 0.07)
+    inj_mult_h = clamp(1.0 - injury_penalty_home, 0.70, 1.0)
+    inj_mult_a = clamp(1.0 - injury_penalty_away, 0.70, 1.0)
 
     lam_home = clamp(
         league_h_avg * h_att_idx * a_def_idx * elo_h_factor * rest_mult_h * tac_mult_h * inj_mult_h,
-        0.25,
-        4.80,
+        0.45,
+        3.60,
     )
     lam_away = clamp(
         league_a_avg * a_att_idx * h_def_idx * elo_a_factor * rest_mult_a * tac_mult_a * inj_mult_a,
-        0.20,
-        4.50,
+        0.40,
+        3.30,
     )
 
     matrix = np.zeros((MAX_GOALS, MAX_GOALS), dtype=float)
@@ -900,30 +925,43 @@ def predict_match(
     if total_mass > 0:
         matrix /= total_mass
 
-    home_win = float(np.sum(np.tril(matrix, -1)))
-    draw = float(np.sum(np.diag(matrix)))
-    away_win = float(np.sum(np.triu(matrix, 1)))
+    raw_home = float(np.sum(np.tril(matrix, -1)))
+    raw_draw = float(np.sum(np.diag(matrix)))
+    raw_away = float(np.sum(np.triu(matrix, 1)))
 
-    over25 = 0.0
-    under25 = 0.0
+    raw_over25 = 0.0
+    raw_under25 = 0.0
     home_2plus_goals = 0.0
     away_2plus_goals = 0.0
+    tight_score_prob = 0.0
     score_list: List[Tuple[str, float]] = []
 
     for i in range(MAX_GOALS):
         for j in range(MAX_GOALS):
             prob = float(matrix[i, j])
-            score_list.append((f"{i}-{j}", prob))
+            score_str = f"{i}-{j}"
+            score_list.append((score_str, prob))
+            if score_str in {"1-1", "1-0", "0-1"}:
+                tight_score_prob += prob
             if i + j >= 3:
-                over25 += prob
+                raw_over25 += prob
             else:
-                under25 += prob
+                raw_under25 += prob
             if i >= 2:
                 home_2plus_goals += prob
             if j >= 2:
                 away_2plus_goals += prob
 
     score_list.sort(key=lambda x: x[1], reverse=True)
+
+    home_win, draw, away_win, over25, under25 = calibrate_probabilities(
+        raw_home,
+        raw_draw,
+        raw_away,
+        raw_over25,
+        raw_under25,
+        shrink=calibration_shrink,
+    )
 
     mkt_h2h = (odds_parsed or {}).get("h2h_market_probability") or {}
     if odds_blend_weight > 0 and all(k in mkt_h2h for k in ("home", "draw", "away")):
@@ -952,6 +990,7 @@ def predict_match(
         "lam_away": lam_away,
         "expected_gd": expected_gd,
         "expected_total_goals": expected_total_goals,
+        "tight_score_prob": tight_score_prob,
         "rest_days_h": rest_days_h,
         "rest_days_a": rest_days_a,
         "top_scores": score_list[:5],
@@ -967,22 +1006,290 @@ def predict_match(
     }
 
 
+def _pick_status_tag(prob: float, min_strong_prob: float) -> str:
+    if prob >= min_strong_prob:
+        return "STRONG"
+    if prob >= 0.55:
+        return "MODERATE"
+    return "SKIP"
+
+
+def _safe_rate(hits: int, total: int) -> Optional[float]:
+    return (hits / total) if total > 0 else None
+
+
+def _fmt_rate(val: Optional[float], count: int) -> str:
+    if val is None or count == 0:
+        return "— (0)"
+    return f"{val * 100:.1f}% ({count})"
+
+
+def run_auto_backtest(
+    finished_matches: List[Dict[str, Any]],
+    attack_power: float = DEFAULT_ATTACK_POWER,
+    eval_last_n: int = 30,
+    min_strong_prob: float = 0.62,
+    calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
+) -> Dict[str, Any]:
+    sorted_matches = sorted(finished_matches, key=lambda m: m.get("utcDate", ""))
+    valid = []
+    for m in sorted_matches:
+        h_n = m.get("homeTeam", {}).get("name")
+        a_n = m.get("awayTeam", {}).get("name")
+        ft = (m.get("score") or {}).get("fullTime") or {}
+        if h_n and a_n and ft.get("home") is not None and ft.get("away") is not None:
+            valid.append(m)
+
+    if len(valid) < 20:
+        return {
+            "evaluated": 0,
+            "analytics": {},
+            "rows": [],
+        }
+
+    split_idx = max(12, len(valid) - eval_last_n)
+    history = valid[:split_idx]
+    test_set = valid[split_idx:]
+
+    res_hits = 0
+    strong_1x2_n = 0
+    strong_1x2_hits = 0
+    strong_1_n = 0
+    strong_1_hits = 0
+    strong_2_n = 0
+    strong_2_hits = 0
+
+    mod_1x2_n = 0
+    mod_1x2_hits = 0
+    mod_1_n = 0
+    mod_1_hits = 0
+    mod_2_n = 0
+    mod_2_hits = 0
+
+    ou_hits = 0
+    strong_ou_n = 0
+    strong_ou_hits = 0
+    strong_o_n = 0
+    strong_o_hits = 0
+    strong_u_n = 0
+    strong_u_hits = 0
+
+    mod_ou_n = 0
+    mod_ou_hits = 0
+    mod_o_n = 0
+    mod_o_hits = 0
+    mod_u_n = 0
+    mod_u_hits = 0
+
+    exact_hits = 0
+    brier_scores: List[float] = []
+    log_losses: List[float] = []
+    top_pred_probs: List[float] = []
+    top_pred_hits: List[float] = []
+
+    rows: List[Dict[str, Any]] = []
+
+    for m in test_set:
+        ratings_snapshot = build_ratings_and_xg_stats(history, attack_power=attack_power)
+        h_n = m["homeTeam"]["name"]
+        a_n = m["awayTeam"]["name"]
+        dt = parse_datetime(m.get("utcDate"))
+        pred = predict_match(
+            h_n,
+            a_n,
+            dt,
+            ratings_snapshot,
+            calibration_shrink=calibration_shrink,
+        )
+        p = pred["probabilities"]
+
+        hg = int(m["score"]["fullTime"]["home"])
+        ag = int(m["score"]["fullTime"]["away"])
+        actual_score = f"{hg}-{ag}"
+
+        actual_res = "Home" if hg > ag else ("Away" if ag > hg else "Draw")
+        y_vec = [
+            1.0 if actual_res == "Home" else 0.0,
+            1.0 if actual_res == "Draw" else 0.0,
+            1.0 if actual_res == "Away" else 0.0,
+        ]
+        p_vec = [
+            clamp(float(p["home_win"]), 1e-6, 1.0 - 1e-6),
+            clamp(float(p["draw"]), 1e-6, 1.0 - 1e-6),
+            clamp(float(p["away_win"]), 1e-6, 1.0 - 1e-6),
+        ]
+        brier_scores.append(sum((pv - yv) ** 2 for pv, yv in zip(p_vec, y_vec)) / 3.0)
+        actual_idx = 0 if actual_res == "Home" else (1 if actual_res == "Draw" else 2)
+        log_losses.append(-math.log(p_vec[actual_idx]))
+
+        pred_res, pred_res_prob = max(
+            [("Home", p["home_win"]), ("Draw", p["draw"]), ("Away", p["away_win"])],
+            key=lambda x: x[1],
+        )
+        res_ok = pred_res == actual_res
+        if res_ok:
+            res_hits += 1
+
+        if pred_res_prob >= min_strong_prob:
+            strong_1x2_n += 1
+            if res_ok:
+                strong_1x2_hits += 1
+            if pred_res == "Home":
+                strong_1_n += 1
+                if res_ok:
+                    strong_1_hits += 1
+            elif pred_res == "Away":
+                strong_2_n += 1
+                if res_ok:
+                    strong_2_hits += 1
+        elif pred_res_prob >= 0.55:
+            mod_1x2_n += 1
+            if res_ok:
+                mod_1x2_hits += 1
+            if pred_res == "Home":
+                mod_1_n += 1
+                if res_ok:
+                    mod_1_hits += 1
+            elif pred_res == "Away":
+                mod_2_n += 1
+                if res_ok:
+                    mod_2_hits += 1
+
+        actual_ou = "Over 2.5" if (hg + ag) >= 3 else "Under 2.5"
+        if p["over25"] >= p["under25"]:
+            pred_ou, pred_ou_prob = "Over 2.5", p["over25"]
+        else:
+            pred_ou, pred_ou_prob = "Under 2.5", p["under25"]
+
+        ou_ok = pred_ou == actual_ou
+        if ou_ok:
+            ou_hits += 1
+
+        if pred_ou_prob >= min_strong_prob:
+            strong_ou_n += 1
+            if ou_ok:
+                strong_ou_hits += 1
+            if pred_ou == "Over 2.5":
+                strong_o_n += 1
+                if ou_ok:
+                    strong_o_hits += 1
+            else:
+                strong_u_n += 1
+                if ou_ok:
+                    strong_u_hits += 1
+        elif pred_ou_prob >= 0.55:
+            mod_ou_n += 1
+            if ou_ok:
+                mod_ou_hits += 1
+            if pred_ou == "Over 2.5":
+                mod_o_n += 1
+                if ou_ok:
+                    mod_o_hits += 1
+            else:
+                mod_u_n += 1
+                if ou_ok:
+                    mod_u_hits += 1
+
+        top_exact = pred["top_scores"][0][0] if pred.get("top_scores") else ""
+        exact_ok = top_exact == actual_score
+        if exact_ok:
+            exact_hits += 1
+
+        top_prob, top_hit = (
+            (pred_res_prob, 1.0 if res_ok else 0.0)
+            if pred_res_prob >= pred_ou_prob
+            else (pred_ou_prob, 1.0 if ou_ok else 0.0)
+        )
+        top_pred_probs.append(top_prob)
+        top_pred_hits.append(top_hit)
+
+        best_prob = max(pred_res_prob, pred_ou_prob)
+        status_tag = _pick_status_tag(best_prob, min_strong_prob)
+        res_cell = f"SKIP ({pred_res} {pred_res_prob*100:.0f}%)" if pred_res_prob < 0.55 else f"{pred_res} ({pred_res_prob*100:.0f}%)"
+        ou_cell = f"SKIP ({pred_ou} {pred_ou_prob*100:.0f}%)" if pred_ou_prob < 0.55 else f"{pred_ou} ({pred_ou_prob*100:.0f}%)"
+
+        rows.append({
+            "Match": f"{h_n} vs {a_n}",
+            "Score": actual_score,
+            "Status": status_tag,
+            "1X2 Pick": res_cell,
+            "1X2": "⏭️" if pred_res_prob < 0.55 else ("✅" if res_ok else "❌"),
+            "O/U Pick": ou_cell,
+            "O/U": "⏭️" if pred_ou_prob < 0.55 else ("✅" if ou_ok else "❌"),
+            "Top Score": f"{top_exact} {'✅' if exact_ok else '❌'}",
+        })
+
+        history.append(m)
+
+    n_eval = len(rows)
+    mean_pred_prob = float(np.mean(top_pred_probs)) if top_pred_probs else None
+    mean_actual_hit = float(np.mean(top_pred_hits)) if top_pred_hits else None
+    cal_gap = abs(mean_pred_prob - mean_actual_hit) if (mean_pred_prob is not None and mean_actual_hit is not None) else None
+    cal_score = max(0.0, 1.0 - cal_gap) if cal_gap is not None else None
+
+    analytics = {
+        "1x2": {
+            "Overall 1×2 Hit Rate": _fmt_rate(_safe_rate(res_hits, n_eval), n_eval),
+            "Strong 1×2": _fmt_rate(_safe_rate(strong_1x2_hits, strong_1x2_n), strong_1x2_n),
+            "Strong 1": _fmt_rate(_safe_rate(strong_1_hits, strong_1_n), strong_1_n),
+            "Strong 2": _fmt_rate(_safe_rate(strong_2_hits, strong_2_n), strong_2_n),
+            "Moderate 1×2": _fmt_rate(_safe_rate(mod_1x2_hits, mod_1x2_n), mod_1x2_n),
+            "Moderate 1": _fmt_rate(_safe_rate(mod_1_hits, mod_1_n), mod_1_n),
+            "Moderate 2": _fmt_rate(_safe_rate(mod_2_hits, mod_2_n), mod_2_n),
+        },
+        "ou": {
+            "Overall O/U Hit Rate": _fmt_rate(_safe_rate(ou_hits, n_eval), n_eval),
+            "Strong O/U": _fmt_rate(_safe_rate(strong_ou_hits, strong_ou_n), strong_ou_n),
+            "Strong O": _fmt_rate(_safe_rate(strong_o_hits, strong_o_n), strong_o_n),
+            "Strong U": _fmt_rate(_safe_rate(strong_u_hits, strong_u_n), strong_u_n),
+            "Moderate O/U": _fmt_rate(_safe_rate(mod_ou_hits, mod_ou_n), mod_ou_n),
+            "Moderate O": _fmt_rate(_safe_rate(mod_o_hits, mod_o_n), mod_o_n),
+            "Moderate U": _fmt_rate(_safe_rate(mod_u_hits, mod_u_n), mod_u_n),
+        },
+        "quality": {
+            "Exact Score Accuracy": _fmt_rate(_safe_rate(exact_hits, n_eval), n_eval),
+            "Brier Score": f"{float(np.mean(brier_scores)):.4f}" if brier_scores else "—",
+            "Log Loss": f"{float(np.mean(log_losses)):.4f}" if log_losses else "—",
+            "Probability Calibration": (
+                f"{cal_score*100:.1f}% (Pred {mean_pred_prob*100:.1f}% vs Act {mean_actual_hit*100:.1f}%)"
+                if cal_score is not None and mean_pred_prob is not None and mean_actual_hit is not None
+                else "—"
+            ),
+        },
+    }
+
+    return {
+        "evaluated": n_eval,
+        "analytics": analytics,
+        "rows": list(reversed(rows)),
+    }
+
+
 # -----------------------------
 # Burmese Detailed Analysis Engine
 # -----------------------------
 
 
-def _pick_score(prob: float, vb: Optional[Dict[str, Any]], odds_fetched: bool) -> float:
-    # Avoid longshot traps (<35% probability) dominating top picks
-    if prob < 0.35:
-        return prob * 60.0 - 15.0
+def _confidence_tier(prob: float, min_strong_prob: float) -> str:
+    if prob >= min_strong_prob:
+        return "STRONG PICK (ခိုင်မာသော ရွေးချယ်မှု)"
+    if prob >= 0.55:
+        return "MODERATE / CAUTION (သတိထား ရွေးချယ်ရန်)"
+    return "NO BET / SKIP (ဖြစ်နိုင်ခြေနည်း — ကျော်သင့်သည်)"
+
+
+def _pick_score(prob: float, vb: Optional[Dict[str, Any]], odds_fetched: bool, min_strong_prob: float) -> float:
+    if prob < 0.55:
+        return prob * 40.0 - 25.0
     score = prob * 100.0
+    if prob >= min_strong_prob:
+        score += 12.0
     if odds_fetched and vb:
         ev = vb.get("Expected value") or 0.0
         edge = vb.get("Edge") or 0.0
         if ev > 0:
-            score += min(ev, 0.35) * 25.0 + min(max(0.0, edge), 0.20) * 30.0
-        elif ev < -0.10:
+            score += min(ev, 0.25) * 18.0 + min(max(0.0, edge), 0.15) * 20.0
+        elif ev < -0.12:
             score += max(ev, -0.35) * 20.0
     return score
 
@@ -996,17 +1303,19 @@ def build_detailed_burmese_analysis(
     team_news_summary: Dict[str, Any],
     odds_fetched: bool,
     live_fetched: bool,
+    min_strong_prob: float = 0.62,
 ) -> str:
     p = model["probabilities"]
     gd = model["expected_gd"]
     lam_h = model["lam_home"]
     lam_a = model["lam_away"]
     total_xg = lam_h + lam_a
+    tight_p = model.get("tight_score_prob", 0.0) * 100.0
 
     vb_by_key = {row["key"]: row for row in value_bets}
 
-    home_score = _pick_score(p["home_win"], vb_by_key.get("home"), odds_fetched)
-    away_score = _pick_score(p["away_win"], vb_by_key.get("away"), odds_fetched)
+    home_score = _pick_score(p["home_win"], vb_by_key.get("home"), odds_fetched, min_strong_prob)
+    away_score = _pick_score(p["away_win"], vb_by_key.get("away"), odds_fetched, min_strong_prob)
     if home_score >= away_score:
         best_team_label = f"အိမ်ကွင်းအသင်း ({home_name})"
         best_team_prob = p["home_win"]
@@ -1016,8 +1325,8 @@ def build_detailed_burmese_analysis(
         best_team_prob = p["away_win"]
         best_team_vb = vb_by_key.get("away")
 
-    over_score = _pick_score(p["over25"], vb_by_key.get("over25"), odds_fetched)
-    under_score = _pick_score(p["under25"], vb_by_key.get("under25"), odds_fetched)
+    over_score = _pick_score(p["over25"], vb_by_key.get("over25"), odds_fetched, min_strong_prob)
+    under_score = _pick_score(p["under25"], vb_by_key.get("under25"), odds_fetched, min_strong_prob)
     if over_score >= under_score:
         best_ou_label = "ဂိုးပေါင်းအပေါ် (Over 2.5 goals)"
         best_ou_prob = p["over25"]
@@ -1035,26 +1344,36 @@ def build_detailed_burmese_analysis(
 
     lines: List[str] = ["### အသေးစိတ် သုံးသပ်ချက်", ""]
 
-    lines.append(f"၁။ **အရွေးချယ်သင့်ဆုံး - {best_overall_label}:**")
-    d1 = (
-        f"ရွေးချယ်မှု၏ Model ဖြစ်နိုင်ခြေမှာ **{best_overall_prob * 100:.1f}%** အထိ ရှိနေပြီး "
-        f"ခန့်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** (အိမ်ကွင်း **{lam_h:.2f}** / အဝေးကွင်း **{lam_a:.2f}**) ဖြစ်ပါသည်။"
-    )
-    if odds_fetched and best_overall_vb:
-        ov_odds = best_overall_vb["Best odds"]
-        ov_ev = (best_overall_vb["Expected value"] or 0.0) * 100.0
-        ov_edge = (best_overall_vb["Edge"] or 0.0) * 100.0
-        mkt_p = best_overall_vb.get("No-vig market probability")
-        mkt_txt = f" (No-vig ဈေးကွက် {mkt_p * 100:.1f}%)" if mkt_p is not None else ""
-        lines.append(f"  * {d1} အကောင်းဆုံး ပေါက်ကြေးမှာ **{ov_odds:.2f}** ရှိနေပါတယ်။")
+    if best_overall_prob < 0.55:
+        lines.append("၁။ **အရွေးချယ်သင့်ဆုံး — NO BET / SKIP (ရှင်းလင်းသော အသာစီးမရှိသေးပါ):**")
         lines.append(
-            f"  * Value Bet Finder အရ Model နှင့် ဈေးကွက်ကွာဟချက် (**Edge {ov_edge:+.1f} pp**{mkt_txt}) ရှိပြီး "
-            f"**Expected Value ({ov_ev:+.1f}%)** ဖြစ်သောကြောင့် ရွေးချယ်မှုများထဲတွင် **Value** အကိုက်ညီဆုံး ဖြစ်ပါသည်။"
+            f"  * ဤပွဲတွင် မည်သည့်ရွေးချယ်မှုမှ ဖြစ်နိုင်ခြေ **55% အထက်** မရောက်ရှိသေးဘဲ "
+            f"ခန့်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** (အိမ်ကွင်း **{lam_h:.2f}** / အဝေးကွင်း **{lam_a:.2f}**) ဖြစ်ပါသည်။"
         )
+        lines.append("  * အမှားနှုန်း လျှော့ချရန် အတင်းမရွေးဘဲ **ကျော်သွားသင့်သော (Skip)** ပွဲအဖြစ် သတ်မှတ်ပါသည်။")
     else:
-        lines.append(f"  * {d1}")
-        if not odds_fetched:
-            lines.append("  * Odds API မခေါ်ရသေးသဖြင့် Value Bet (Odds / Edge / EV) တွက်ချက်မှု မပါဝင်သေးပါ။")
+        tier_txt = _confidence_tier(best_overall_prob, min_strong_prob)
+        lines.append(f"၁။ **အရွေးချယ်သင့်ဆုံး - {best_overall_label} [{tier_txt}]:**")
+        d1 = (
+            f"ရွေးချယ်မှု၏ Calibrated Model ဖြစ်နိုင်ခြေမှာ **{best_overall_prob * 100:.1f}%** ရှိပြီး "
+            f"ခန့်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** (အိမ်ကွင်း **{lam_h:.2f}** / အဝေးကွင်း **{lam_a:.2f}**) ဖြစ်ပါသည်။"
+        )
+        if odds_fetched and best_overall_vb:
+            ov_odds = best_overall_vb["Best odds"]
+            ov_ev = (best_overall_vb["Expected value"] or 0.0) * 100.0
+            ov_edge = (best_overall_vb["Edge"] or 0.0) * 100.0
+            mkt_p = best_overall_vb.get("No-vig market probability")
+            mkt_txt = f" (No-vig ဈေးကွက် {mkt_p * 100:.1f}%)" if mkt_p is not None else ""
+            lines.append(f"  * {d1} အကောင်းဆုံး ပေါက်ကြေးမှာ **{ov_odds:.2f}** ရှိပြီး **Edge {ov_edge:+.1f} pp**{mkt_txt}၊ **EV {ov_ev:+.1f}%** ဖြစ်ပါသည်။")
+        else:
+            lines.append(f"  * {d1}")
+            if not odds_fetched:
+                lines.append("  * Odds API မခေါ်ရသေးသဖြင့် Value Bet (Odds / Edge / EV) တွက်ချက်မှု မပါဝင်သေးပါ။")
+
+        if tight_p >= 24.0 or p["draw"] >= 0.26:
+            lines.append(
+                f"  * **သတိပေးချက် (Tight / Draw Risk):** သရေဖြစ်နိုင်ခြေ **{p['draw']*100:.1f}%** နှင့် `1-1` / `1-0` / `0-1` ရလဒ်စုစုပေါင်း **{tight_p:.1f}%** ရှိနေသဖြင့် ပွဲကျပ်နိုင်ခြေ ရှိပါသည်။"
+            )
 
     lines.append("")
 
@@ -1062,13 +1381,11 @@ def build_detailed_burmese_analysis(
     away_2p = p["away_2plus_goals"] * 100.0
     lines.append(f"၂။ **အသင်းရွေးချယ်မှု - အိမ်ကွင်း ({home_name}) vs အဝေးကွင်း ({away_name}):**")
     lines.append(
-        f"  * အသင်းဘက်က နှိုင်းယှဉ်ကြည့်လျှင် အိမ်ကွင်း ({home_name}) နိုင်ခြေ **{p['home_win']*100:.1f}%**၊ "
-        f"သရေ **{p['draw']*100:.1f}%**၊ အဝေးကွင်း ({away_name}) နိုင်ခြေ **{p['away_win']*100:.1f}%** ရှိပြီး "
-        f"ခန့်မှန်းဂိုးကွာခြားချက် (**Expected Goal Difference**) ကလည်း **{gd:+.2f} ဂိုး** ဖြစ်ပါသည်။"
+        f"  * အိမ်ကွင်း ({home_name}) နိုင်ခြေ **{p['home_win']*100:.1f}%**၊ သရေ **{p['draw']*100:.1f}%**၊ အဝေးကွင်း ({away_name}) နိုင်ခြေ **{p['away_win']*100:.1f}%** ရှိပြီး "
+        f"ခန့်မှန်းဂိုးကွာခြားချက် (**Expected Goal Difference**) က **{gd:+.2f} ဂိုး** ဖြစ်ပါသည်။"
     )
     lines.append(
-        f"  * ထို့အပြင် {home_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{home_2p:.1f}%** ရှိပြီး {away_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{away_2p:.1f}%** ရှိသဖြင့် "
-        f"နှစ်သင်း၏ တိုက်စစ်/ခံစစ် ဟန်ချက်ကို နှိုင်းယှဉ်နိုင်ပါသည်။"
+        f"  * {home_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{home_2p:.1f}%** ရှိပြီး {away_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{away_2p:.1f}%** ရှိပါသည်။"
     )
 
     h_vb = vb_by_key.get("home")
@@ -1081,12 +1398,13 @@ def build_detailed_burmese_analysis(
             vb_parts.append(f"အဝေးကွင်း Odds {a_vb['Best odds']:.2f} / EV {(a_vb['Expected value'] or 0)*100:+.1f}%")
         lines.append(f"  * **Value Bet Finder (1X2):** {' | '.join(vb_parts)} ဖြစ်ပါသည်။")
 
-    team_note_extra = ""
+    team_tier = _confidence_tier(best_team_prob, min_strong_prob)
+    team_extra = ""
     if odds_fetched and best_team_vb:
-        team_note_extra = f" (Odds {best_team_vb['Best odds']:.2f}, EV {(best_team_vb['Expected value'] or 0)*100:+.1f}%)"
+        team_extra = f" (Odds {best_team_vb['Best odds']:.2f}, EV {(best_team_vb['Expected value'] or 0)*100:+.1f}%)"
     lines.append(
         f"  * **အသင်းရွေးချယ်မှု အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_team_label} "
-        f"(Model {best_team_prob*100:.1f}%{team_note_extra}) ဖြစ်ပါသည်။**"
+        f"(Model {best_team_prob*100:.1f}%{team_extra}) — {team_tier} ဖြစ်ပါသည်။**"
     )
 
     lines.append("")
@@ -1103,12 +1421,13 @@ def build_detailed_burmese_analysis(
             under_txt += f" (Best Odds {u_vb['Best odds']:.2f}, EV {(u_vb['Expected value'] or 0)*100:+.1f}%)"
     lines.append(f"  * {over_txt} နှင့် {under_txt} ရှိပြီး မျှော်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** ဖြစ်ပါသည်။")
 
-    ou_note_extra = ""
+    ou_tier = _confidence_tier(best_ou_prob, min_strong_prob)
+    ou_extra = ""
     if odds_fetched and best_ou_vb:
-        ou_note_extra = f" (Odds {best_ou_vb['Best odds']:.2f}, EV {(best_ou_vb['Expected value'] or 0)*100:+.1f}%)"
+        ou_extra = f" (Odds {best_ou_vb['Best odds']:.2f}, EV {(best_ou_vb['Expected value'] or 0)*100:+.1f}%)"
     lines.append(
         f"  * **ဂိုးပေါင်းရွေးချယ်မှု အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_ou_label} "
-        f"(Model {best_ou_prob*100:.1f}%{ou_note_extra}) ဖြစ်ပါသည်။**"
+        f"(Model {best_ou_prob*100:.1f}%{ou_extra}) — {ou_tier} ဖြစ်ပါသည်။**"
     )
 
     lines.append("")
@@ -1121,10 +1440,15 @@ def build_detailed_burmese_analysis(
         a_lu = team_news_summary.get("away_lineup") or []
         h_form = team_news_summary.get("home_formation")
         a_form = team_news_summary.get("away_formation")
+        auto_h = (team_news_summary.get("auto_inj_pen_h") or 0.0) * 100.0
+        auto_a = (team_news_summary.get("auto_inj_pen_a") or 0.0) * 100.0
 
         h_inj_txt = ", ".join(h_inj) if h_inj else "ဒဏ်ရာ/ပွဲပယ် စာရင်း မတွေ့ရှိပါ"
         a_inj_txt = ", ".join(a_inj) if a_inj else "ဒဏ်ရာ/ပွဲပယ် စာရင်း မတွေ့ရှိပါ"
-        lines.append(f"  * **ဒဏ်ရာ/ပွဲပယ်စာရင်း (Injuries):** {home_name} — {h_inj_txt} | {away_name} — {a_inj_txt}။")
+        lines.append(
+            f"  * **ဒဏ်ရာ/ပွဲပယ်စာရင်း (Injuries):** {home_name} ({len(h_inj)} ဦး, Auto Penalty -{auto_h:.1f}%) — {h_inj_txt} | "
+            f"{away_name} ({len(a_inj)} ဦး, Auto Penalty -{auto_a:.1f}%) — {a_inj_txt}။"
+        )
 
         if h_lu or a_lu or h_form or a_form:
             h_lu_txt = f"({h_form}) " + ", ".join(h_lu[:11]) if h_lu else (h_form or "Lineup မထွက်သေးပါ")
@@ -1148,8 +1472,8 @@ def build_detailed_burmese_analysis(
 
 
 def main() -> None:
-    st.title("⚽ Football Prediction Dashboard V8.5")
-    st.caption(f"Model: `{MODEL_VERSION}` • Elo + Venue xG + Dixon-Coles + Odds Value Finder + Live Team News")
+    st.title("⚽ Football Prediction Dashboard V8.6")
+    st.caption(f"Model: `{MODEL_VERSION}` • Dampened Elo + Calibrated Dixon-Coles + League Performance Analytics")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -1163,13 +1487,18 @@ def main() -> None:
         days_back = st.slider("Historical lookback (days)", min_value=60, max_value=365, value=150)
         odds_regions = st.text_input("Odds regions", value="uk,eu,us")
 
-        st.header("⚙️ Model & Adjustments")
-        attack_power = st.slider("Attacking power exponent", 0.40, 1.10, DEFAULT_ATTACK_POWER, 0.05)
+        st.header("⚙️ Model & Calibration")
+        attack_power = st.slider("Attacking power exponent", 0.40, 1.00, DEFAULT_ATTACK_POWER, 0.05)
+        calibration_shrink = st.slider("Probability calibration shrink", 0.0, 0.45, DEFAULT_CALIBRATION_SHRINK, 0.02)
         odds_blend = st.slider("Blend with no-vig market prob", 0.0, 0.80, 0.25, 0.05)
+        min_strong_prob = st.slider("Strong pick min probability", 0.55, 0.75, 0.62, 0.01)
         home_tac = st.slider("Home tactical/motivation adj", -3.0, 3.0, 0.0, 0.5)
         away_tac = st.slider("Away tactical/motivation adj", -3.0, 3.0, 0.0, 0.5)
-        inj_pen_h = st.slider("Home injury impact penalty", 0.0, 0.35, 0.0, 0.02)
-        inj_pen_a = st.slider("Away injury impact penalty", 0.0, 0.35, 0.0, 0.02)
+        inj_pen_h = st.slider("Extra home injury penalty", 0.0, 0.35, 0.0, 0.02)
+        inj_pen_a = st.slider("Extra away injury penalty", 0.0, 0.35, 0.0, 0.02)
+
+        st.header("📈 Auto Backtest Settings")
+        backtest_n = st.slider("Backtest last N matches", min_value=10, max_value=80, value=30, step=5)
 
     league_cfg = LEAGUES[league_name]
     comp_code = league_cfg["football_data"]
@@ -1249,7 +1578,7 @@ def main() -> None:
 
     live_fetched = bool(st.session_state.get(live_state_key))
     team_news_raw: Dict[str, Any] = {"injuries": [], "lineups": [], "statistics": [], "errors": []}
-    team_news_summary: Dict[str, Any] = {"has_data": False}
+    team_news_summary: Dict[str, Any] = {"has_data": False, "auto_inj_pen_h": 0.0, "auto_inj_pen_a": 0.0}
     if live_fetched:
         team_news_raw = fetch_live_football_team_news(
             lfa_key,
@@ -1262,6 +1591,9 @@ def main() -> None:
         for err_msg in team_news_raw.get("errors", []):
             st.caption(f"Live Football API note: {err_msg}")
 
+    effective_inj_h = clamp(inj_pen_h + (team_news_summary.get("auto_inj_pen_h") or 0.0), 0.0, 0.35)
+    effective_inj_a = clamp(inj_pen_a + (team_news_summary.get("auto_inj_pen_a") or 0.0), 0.0, 0.35)
+
     ratings_data = build_ratings_and_xg_stats(finished_raw, attack_power=attack_power)
     model = predict_match(
         home_name,
@@ -1272,10 +1604,18 @@ def main() -> None:
         away_tactical_adj=away_tac,
         odds_blend_weight=odds_blend,
         odds_parsed=odds_parsed if odds_fetched else None,
-        injury_penalty_home=inj_pen_h,
-        injury_penalty_away=inj_pen_a,
+        injury_penalty_home=effective_inj_h,
+        injury_penalty_away=effective_inj_a,
+        calibration_shrink=calibration_shrink,
     )
     value_bets = build_value_bets(model, odds_parsed) if odds_fetched else []
+    backtest = run_auto_backtest(
+        finished_raw,
+        attack_power=attack_power,
+        eval_last_n=backtest_n,
+        min_strong_prob=min_strong_prob,
+        calibration_shrink=calibration_shrink,
+    )
 
     p = model["probabilities"]
     m1, m2, m3, m4, m5 = st.columns(5)
@@ -1294,6 +1634,7 @@ def main() -> None:
         team_news_summary=team_news_summary,
         odds_fetched=odds_fetched,
         live_fetched=live_fetched,
+        min_strong_prob=min_strong_prob,
     )
     st.markdown(analysis_md)
 
@@ -1332,6 +1673,40 @@ def main() -> None:
             )
         else:
             st.info("Lineup နှင့် Injury စာရင်း ကြည့်ရန် **Fetch Live Football API** ကို နှိပ်ပါ။")
+
+    st.divider()
+    st.subheader("📈 LEAGUE PERFORMANCE ANALYTICS")
+    if backtest.get("evaluated", 0) > 0:
+        ana = backtest["analytics"]
+        a1, a2, a3 = st.columns(3)
+
+        with a1:
+            st.markdown("**1×2 Accuracy Analysis**")
+            st.dataframe(
+                pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["1x2"].items()]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        with a2:
+            st.markdown("**O/U Accuracy Analysis**")
+            st.dataframe(
+                pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["ou"].items()]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        with a3:
+            st.markdown("**Model Quality**")
+            st.dataframe(
+                pd.DataFrame([{"Metric": k, "Result": v} for k, v in ana["quality"].items()]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        st.dataframe(pd.DataFrame(backtest["rows"]), use_container_width=True, hide_index=True)
+    else:
+        st.info("LEAGUE PERFORMANCE ANALYTICS တွက်ရန် Finished Matches အလုံအလောက် မရှိသေးပါ။")
 
 
 if __name__ == "__main__":
