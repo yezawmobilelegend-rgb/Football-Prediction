@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 """Professional Football Prediction Dashboard V8.8
-(Myanmar Odds Conversion + Handicap/Goal-Line Payout Evaluation + 2026-2027 Season Analytics)
+(Whole-Number Myanmar Odds + Ref Tag + Handicap/Goal-Line Payout Evaluation + MMT Night-to-Morning S1+SO Filter)
 
 Providers:
-- football-data.org v4: fixtures, 2026-2027 season finished results (Matchday 1+), standings
+- football-data.org v4: fixtures, finished results (Matchday 1+), standings
 - The Odds API v4: multi-region h2h, spreads (Asian Handicap), and totals odds
 - Live Football API v1: match injuries, lineups, and match details
 """
@@ -35,13 +35,24 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v8.8-myanmar-odds"
+MODEL_VERSION = "elo-dixon-coles-v8.8-whole-mm-odds-ref-s1so"
 DIXON_COLES_RHO = -0.05
 HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ATTACK_POWER = 0.65
 DEFAULT_CALIBRATION_SHRINK = 0.22
 DEFAULT_SEASON_YEAR = 2026
 MAX_GOALS = 8
+
+SESSION_OPTIONS: List[Tuple[str, Optional[int], str]] = [
+    ("All Upcoming (ပွဲအားလုံး)", None, "ရွေးချယ်ထားသော ရက်ပိုင်းအတွင်း Schedule ပွဲအားလုံး"),
+    ("Mon Night + Tue Morning (တနင်္လာည + အင်္ဂါမနက်)", 0, "MMT တနင်္လာ ၁၈:၀၀+ နှင့် အင်္ဂါ ၀၀:၀၀–၁၁:၅၉"),
+    ("Tue Night + Wed Morning (အင်္ဂါည + ဗုဒ္ဓဟူးမနက်)", 1, "MMT အင်္ဂါ ၁၈:၀၀+ နှင့် ဗုဒ္ဓဟူး ၀၀:၀၀–၁၁:၅၉"),
+    ("Wed Night + Thu Morning (ဗုဒ္ဓဟူးည + ကြာသပတေးမနက်)", 2, "MMT ဗုဒ္ဓဟူး ၁၈:၀၀+ နှင့် ကြာသပတေး ၀၀:၀၀–၁၁:၅၉"),
+    ("Thu Night + Fri Morning (ကြာသပတေးည + သောကြာမနက်)", 3, "MMT ကြာသပတေး ၁၈:၀၀+ နှင့် သောကြာ ၀၀:၀၀–၁၁:၅၉"),
+    ("Fri Night + Sat Morning (သောကြာည + စနေမနက်)", 4, "MMT သောကြာ ၁၈:၀၀+ နှင့် စနေ ၀၀:၀၀–၁၁:၅၉"),
+    ("Sat Night + Sun Morning (စနေည + တနင်္ဂနွေမနက်)", 5, "MMT စနေ ၁၈:၀၀+ နှင့် တနင်္ဂနွေ ၀၀:၀၀–၁၁:၅၉"),
+    ("Sun Night + Mon Morning (တနင်္ဂနွေည + တနင်္လာမနက်)", 6, "MMT တနင်္ဂနွေ ၁၈:၀၀+ နှင့် တနင်္လာ ၀၀:၀၀–၁၁:၅၉"),
+]
 
 TEAM_ALIASES: Dict[str, str] = {
     "arsenal": "arsenal",
@@ -242,6 +253,20 @@ def local_datetime(value: Any) -> str:
     return parsed.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M MMT") if parsed else "—"
 
 
+def matches_night_to_morning_session(utc_val: Any, start_weekday: Optional[int]) -> bool:
+    """Check if kickoff falls in MMT Day d night (hour >= 18) or Day (d+1)%7 morning (hour < 12)."""
+    if start_weekday is None:
+        return True
+    parsed = parse_datetime(utc_val)
+    if not parsed:
+        return False
+    mmt = parsed.astimezone(LOCAL_TZ)
+    next_day = (start_weekday + 1) % 7
+    is_night = (mmt.weekday() == start_weekday) and (mmt.hour >= 18)
+    is_morning = (mmt.weekday() == next_day) and (mmt.hour < 12)
+    return is_night or is_morning
+
+
 def normalize_team(name: Any) -> str:
     text = unicodedata.normalize("NFKD", str(name or "").lower())
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
@@ -382,12 +407,16 @@ def http_json(
 
 
 # -----------------------------
-# Myanmar Odds & Payout Evaluation Helpers
+# Whole-Number Myanmar Odds + Ref Tag Helpers
 # -----------------------------
 
 
-def format_line_number(line_abs: float) -> str:
-    val = abs(float(line_abs))
+def format_whole_line(whole_line: int) -> str:
+    return str(max(0, int(round(whole_line))))
+
+
+def format_ref_line(raw_line: float) -> str:
+    val = abs(float(raw_line))
     if abs(val - round(val)) < 1e-6:
         return str(int(round(val)))
     return f"{val:.2f}".rstrip("0").rstrip(".")
@@ -401,46 +430,57 @@ def decimal_odds_to_myanmar_juice(decimal_odds: float) -> int:
     return int(clamp(rounded, -95, 95))
 
 
-def format_myanmar_odds_token(line_abs: float, juice: int) -> str:
-    line_str = format_line_number(line_abs)
+def adjust_juice_for_whole_line(base_juice: int, raw_line: float, whole_line: int) -> int:
+    """Adjust juice when rounding fractional/half lines to whole numbers (approx ±50 per 0.5 line)."""
+    line_diff = float(raw_line) - float(whole_line)
+    # If raw_line > whole_line (e.g. 2.5 -> 2), threshold lowered -> harder to lose / easier to push -> juice shifts more negative.
+    # If raw_line < whole_line (e.g. 2.5 -> 3), threshold raised -> harder to win -> juice shifts more positive/adjusted.
+    juice_shift = round((line_diff * 100.0) / 5.0) * 5
+    adjusted = int(base_juice) - int(juice_shift)
+    return int(clamp(adjusted, -95, 95))
+
+
+def format_myanmar_odds_token(whole_line: int, juice: int) -> str:
+    line_str = format_whole_line(whole_line)
     if juice == 0:
         return f"{line_str}=0"
     sign = "+" if juice > 0 else "-"
     return f"{line_str}{sign}{abs(juice)}"
 
 
-def evaluate_asian_handicap_payout(goal_diff_for_fav: float, fav_handicap_abs: float, juice: int) -> float:
-    """Evaluate Myanmar / Asian handicap payout in % (-100 to +100) for the favorite team.
+def format_whole_odds_with_ref(
+    prefix_label: str,
+    whole_line: int,
+    juice: int,
+    raw_line: float,
+    ref_prefix: str = "",
+    is_est: bool = False,
+) -> str:
+    token = format_myanmar_odds_token(whole_line, juice)
+    ref_str = f"{ref_prefix}{format_ref_line(raw_line)}"
+    est_suffix = " (Est.)" if is_est else ""
+    if prefix_label:
+        return f"{prefix_label} {token} (Ref: {ref_str}){est_suffix}"
+    return f"{token} (Ref: {ref_str}){est_suffix}"
 
-    Convention:
-    - fav_handicap_abs > 0 means favorite gives `fav_handicap_abs` goals (effective margin = goal_diff_for_fav - fav_handicap_abs).
-    - juice > 0 (e.g. +50): full win = +100, half win = +50, push = +juice (e.g. +50), half loss = -50, full loss = -100.
-    - juice < 0 (e.g. -40): full win = +100, half win = +50, push = juice (e.g. -40), half loss = -50, full loss = -100.
-    - juice == 0: full win = +100, half win = +50, push = 0, half loss = -50, full loss = -100.
-    """
-    net = float(goal_diff_for_fav) - float(fav_handicap_abs)
+
+def evaluate_asian_handicap_payout(goal_diff_for_fav: float, fav_handicap_whole: int, juice: int) -> float:
+    """Evaluate whole-number Myanmar / Asian handicap payout in % (-100 to +100) for the favorite team."""
+    net = float(goal_diff_for_fav) - float(fav_handicap_whole)
     if net >= 0.5 - 1e-9:
         return 100.0
-    if abs(net - 0.25) < 1e-6:
-        return 50.0 + (juice * 0.5 if juice > 0 else 0.0)
     if abs(net) < 1e-6:
         return float(juice)
-    if abs(net + 0.25) < 1e-6:
-        return -50.0 + (juice * 0.5 if juice < 0 else 0.0)
     return -100.0
 
 
-def evaluate_totals_payout(total_goals: float, goal_line: float, juice: int, side: str = "over") -> float:
-    """Evaluate Myanmar / Asian totals payout in % (-100 to +100) for Over or Under."""
-    diff = (float(total_goals) - float(goal_line)) if side == "over" else (float(goal_line) - float(total_goals))
+def evaluate_totals_payout(total_goals: float, goal_line_whole: int, juice: int, side: str = "over") -> float:
+    """Evaluate whole-number Myanmar / Asian totals payout in % (-100 to +100) for Over or Under."""
+    diff = (float(total_goals) - float(goal_line_whole)) if side == "over" else (float(goal_line_whole) - float(total_goals))
     if diff >= 0.5 - 1e-9:
         return 100.0
-    if abs(diff - 0.25) < 1e-6:
-        return 50.0 + (juice * 0.5 if juice > 0 else 0.0)
     if abs(diff) < 1e-6:
         return float(juice)
-    if abs(diff + 0.25) < 1e-6:
-        return -50.0 + (juice * 0.5 if juice < 0 else 0.0)
     return -100.0
 
 
@@ -451,83 +491,73 @@ def derive_model_myanmar_lines(
     expected_gd: float,
     expected_total_goals: float,
 ) -> Dict[str, Any]:
-    """Derive Model Implied Myanmar Body Line & Goal Line from Dixon-Coles score matrix."""
+    """Derive Whole-Number Model Implied Myanmar Body Line & Goal Line with Ref lines."""
     fav_side = "home" if expected_gd >= 0 else "away"
     fav_team = home_name if fav_side == "home" else away_name
     fav_short = short_team_label(fav_team)
 
-    candidate_body_lines = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5]
-    best_body_line = 0.5
-    best_body_juice = 0
-    best_body_ev_gap = 999.0
+    raw_body_line = round(abs(expected_gd) * 2.0) / 2.0
+    raw_body_line = clamp(raw_body_line, 0.0, 4.0)
+    best_body_line = int(round(raw_body_line))
+    best_body_line = int(clamp(best_body_line, 0, 4))
 
-    for line in candidate_body_lines:
-        win_eq = 0.0
-        for i in range(MAX_GOALS):
-            for j in range(MAX_GOALS):
-                prob = float(matrix[i, j])
-                gd_fav = (i - j) if fav_side == "home" else (j - i)
-                net = gd_fav - line
-                if net >= 0.5 - 1e-9:
-                    win_eq += prob * 1.0
-                elif abs(net - 0.25) < 1e-6:
-                    win_eq += prob * 0.75
-                elif abs(net) < 1e-6:
-                    win_eq += prob * 0.50
-                elif abs(net + 0.25) < 1e-6:
-                    win_eq += prob * 0.25
-        fair_p = clamp(win_eq, 0.15, 0.85)
-        fair_dec = 1.0 / fair_p
-        juice = decimal_odds_to_myanmar_juice(fair_dec)
-        ev_gap = abs(fair_p - 0.50)
-        if ev_gap < best_body_ev_gap:
-            best_body_ev_gap = ev_gap
-            best_body_line = line
-            best_body_juice = juice
+    win_eq = 0.0
+    for i in range(MAX_GOALS):
+        for j in range(MAX_GOALS):
+            prob = float(matrix[i, j])
+            gd_fav = (i - j) if fav_side == "home" else (j - i)
+            if (gd_fav - best_body_line) >= 0.5 - 1e-9:
+                win_eq += prob
+    fair_body_p = clamp(win_eq, 0.15, 0.85)
+    raw_body_juice = decimal_odds_to_myanmar_juice(1.0 / fair_body_p)
+    best_body_juice = adjust_juice_for_whole_line(raw_body_juice, raw_body_line, best_body_line)
 
     body_token = format_myanmar_odds_token(best_body_line, best_body_juice)
-    body_display = f"{fav_short} {body_token}"
+    body_display = format_whole_odds_with_ref(
+        prefix_label=fav_short,
+        whole_line=best_body_line,
+        juice=best_body_juice,
+        raw_line=raw_body_line,
+        ref_prefix="",
+        is_est=False,
+    )
 
-    candidate_goal_lines = [1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5, 3.75, 4.0, 4.5, 5.0]
-    best_goal_line = 2.5
-    best_goal_juice = 0
-    best_goal_ev_gap = 999.0
+    raw_goal_line = round(expected_total_goals * 2.0) / 2.0
+    raw_goal_line = clamp(raw_goal_line, 1.0, 5.0)
+    best_goal_line = int(round(raw_goal_line))
+    best_goal_line = int(clamp(best_goal_line, 1, 5))
 
-    for gline in candidate_goal_lines:
-        over_eq = 0.0
-        for i in range(MAX_GOALS):
-            for j in range(MAX_GOALS):
-                prob = float(matrix[i, j])
-                diff = (i + j) - gline
-                if diff >= 0.5 - 1e-9:
-                    over_eq += prob * 1.0
-                elif abs(diff - 0.25) < 1e-6:
-                    over_eq += prob * 0.75
-                elif abs(diff) < 1e-6:
-                    over_eq += prob * 0.50
-                elif abs(diff + 0.25) < 1e-6:
-                    over_eq += prob * 0.25
-        fair_p = clamp(over_eq, 0.15, 0.85)
-        fair_dec = 1.0 / fair_p
-        juice = decimal_odds_to_myanmar_juice(fair_dec)
-        ev_gap = abs(fair_p - 0.50)
-        if ev_gap < best_goal_ev_gap:
-            best_goal_ev_gap = ev_gap
-            best_goal_line = gline
-            best_goal_juice = juice
+    over_eq = 0.0
+    for i in range(MAX_GOALS):
+        for j in range(MAX_GOALS):
+            prob = float(matrix[i, j])
+            if ((i + j) - best_goal_line) >= 0.5 - 1e-9:
+                over_eq += prob
+    fair_goal_p = clamp(over_eq, 0.15, 0.85)
+    raw_goal_juice = decimal_odds_to_myanmar_juice(1.0 / fair_goal_p)
+    best_goal_juice = adjust_juice_for_whole_line(raw_goal_juice, raw_goal_line, best_goal_line)
 
     goal_token = format_myanmar_odds_token(best_goal_line, best_goal_juice)
-    goal_display = f"ဂိုးပေါင်း {goal_token}"
+    goal_display = format_whole_odds_with_ref(
+        prefix_label="ဂိုးပေါင်း",
+        whole_line=best_goal_line,
+        juice=best_goal_juice,
+        raw_line=raw_goal_line,
+        ref_prefix="O/U ",
+        is_est=False,
+    )
 
     return {
         "source": "Model (Est.)",
         "fav_side": fav_side,
         "fav_team": fav_team,
         "fav_short": fav_short,
+        "raw_body_line": raw_body_line,
         "body_line": best_body_line,
         "body_juice": best_body_juice,
         "body_token": body_token,
         "body_display": body_display,
+        "raw_goal_line": raw_goal_line,
         "goal_line": best_goal_line,
         "goal_juice": best_goal_juice,
         "goal_token": goal_token,
@@ -538,7 +568,7 @@ def derive_model_myanmar_lines(
 def compute_matrix_handicap_fit(
     matrix: np.ndarray,
     fav_side: str,
-    body_line: float,
+    body_line: int,
     body_juice: int,
 ) -> Dict[str, float]:
     """Compute win/profit probability (+0.1 to +100) and expected payout % from score matrix."""
@@ -570,7 +600,7 @@ def compute_matrix_handicap_fit(
 
 def compute_matrix_totals_fit(
     matrix: np.ndarray,
-    goal_line: float,
+    goal_line: int,
     goal_juice: int,
     side: str = "over",
 ) -> Dict[str, float]:
@@ -838,16 +868,24 @@ def resolve_myanmar_odds_bundle(
     away_name: str,
     odds_fetched: bool,
 ) -> Dict[str, Any]:
-    """Build Myanmar Body Line & Goal Line from API spreads/totals, falling back to Model (Est.)."""
+    """Build Whole-Number Myanmar Body Line & Goal Line with (Ref: ...) tags."""
     est = model["implied_myanmar"]
     body_source = "Model (Est.)"
     fav_side = est["fav_side"]
     fav_team = est["fav_team"]
     fav_short = est["fav_short"]
-    body_line = est["body_line"]
-    body_juice = est["body_juice"]
+    raw_body_line = float(est["raw_body_line"])
+    body_line = int(est["body_line"])
+    body_juice = int(est["body_juice"])
     body_token = est["body_token"]
-    body_display = f"{est['body_display']} (Est.)"
+    body_display = format_whole_odds_with_ref(
+        prefix_label=fav_short,
+        whole_line=body_line,
+        juice=body_juice,
+        raw_line=raw_body_line,
+        ref_prefix="",
+        is_est=True,
+    )
     body_bookmakers = 0
 
     spread_samples = odds_parsed.get("spread_samples") or [] if odds_fetched else []
@@ -855,28 +893,44 @@ def resolve_myanmar_odds_bundle(
         fav_samples = [s for s in spread_samples if s["point"] <= 0]
         if not fav_samples:
             fav_samples = spread_samples
-        # Group by (side, abs(point)) and pick the most frequent main Asian Handicap line
         grouped: Dict[Tuple[str, float], List[float]] = {}
         for s in fav_samples:
             key = (s["side"], round(abs(s["point"]), 2))
             grouped.setdefault(key, []).append(float(s["price"]))
         best_key, prices = max(grouped.items(), key=lambda kv: (len(kv[1]), -abs(np.mean(kv[1]) - 1.95)))
         fav_side = best_key[0]
-        body_line = best_key[1]
+        raw_body_line = best_key[1]
+        body_line = int(clamp(round(raw_body_line), 0, 5))
         avg_price = float(np.mean(prices))
-        body_juice = decimal_odds_to_myanmar_juice(avg_price)
+        raw_juice = decimal_odds_to_myanmar_juice(avg_price)
+        body_juice = adjust_juice_for_whole_line(raw_juice, raw_body_line, body_line)
         body_token = format_myanmar_odds_token(body_line, body_juice)
         fav_team = home_name if fav_side == "home" else away_name
         fav_short = short_team_label(fav_team)
-        body_display = f"{fav_short} {body_token}"
+        body_display = format_whole_odds_with_ref(
+            prefix_label=fav_short,
+            whole_line=body_line,
+            juice=body_juice,
+            raw_line=raw_body_line,
+            ref_prefix="",
+            is_est=False,
+        )
         body_source = "The Odds API (Spreads)"
         body_bookmakers = len(prices)
 
     goal_source = "Model (Est.)"
-    goal_line = est["goal_line"]
-    goal_juice = est["goal_juice"]
+    raw_goal_line = float(est["raw_goal_line"])
+    goal_line = int(est["goal_line"])
+    goal_juice = int(est["goal_juice"])
     goal_token = est["goal_token"]
-    goal_display = f"{est['goal_display']} (Est.)"
+    goal_display = format_whole_odds_with_ref(
+        prefix_label="ဂိုးပေါင်း",
+        whole_line=goal_line,
+        juice=goal_juice,
+        raw_line=raw_goal_line,
+        ref_prefix="O/U ",
+        is_est=True,
+    )
     goal_bookmakers = 0
 
     total_samples = odds_parsed.get("total_samples") or [] if odds_fetched else []
@@ -886,11 +940,20 @@ def resolve_myanmar_odds_bundle(
             pt = round(float(s["point"]), 2)
             grouped_tot.setdefault(pt, []).append(float(s["over_price"]))
         best_pt, over_prices = max(grouped_tot.items(), key=lambda kv: (len(kv[1]), -abs(np.mean(kv[1]) - 1.95)))
-        goal_line = best_pt
+        raw_goal_line = best_pt
+        goal_line = int(clamp(round(raw_goal_line), 1, 6))
         avg_over = float(np.mean(over_prices))
-        goal_juice = decimal_odds_to_myanmar_juice(avg_over)
+        raw_g_juice = decimal_odds_to_myanmar_juice(avg_over)
+        goal_juice = adjust_juice_for_whole_line(raw_g_juice, raw_goal_line, goal_line)
         goal_token = format_myanmar_odds_token(goal_line, goal_juice)
-        goal_display = f"ဂိုးပေါင်း {goal_token}"
+        goal_display = format_whole_odds_with_ref(
+            prefix_label="ဂိုးပေါင်း",
+            whole_line=goal_line,
+            juice=goal_juice,
+            raw_line=raw_goal_line,
+            ref_prefix="O/U ",
+            is_est=False,
+        )
         goal_source = "The Odds API (Totals)"
         goal_bookmakers = len(over_prices)
 
@@ -904,6 +967,7 @@ def resolve_myanmar_odds_bundle(
         "fav_side": fav_side,
         "fav_team": fav_team,
         "fav_short": fav_short,
+        "raw_body_line": raw_body_line,
         "body_line": body_line,
         "body_juice": body_juice,
         "body_token": body_token,
@@ -911,6 +975,7 @@ def resolve_myanmar_odds_bundle(
         "body_bookmakers": body_bookmakers,
         "body_fit": body_fit,
         "goal_source": goal_source,
+        "raw_goal_line": raw_goal_line,
         "goal_line": goal_line,
         "goal_juice": goal_juice,
         "goal_token": goal_token,
@@ -1529,6 +1594,9 @@ def predict_match(
         expected_total_goals=expected_total_goals,
     )
 
+    is_s1 = (home_win >= draw) and (home_win >= away_win) and (home_win >= 0.62)
+    is_so = over25 >= 0.62
+
     return {
         "home_elo": h_elo,
         "away_elo": a_elo,
@@ -1544,6 +1612,9 @@ def predict_match(
         "score_matrix": matrix,
         "implied_myanmar": implied_myanmar,
         "top_scores": score_list[:5],
+        "is_s1": is_s1,
+        "is_so": is_so,
+        "is_s1_and_so": is_s1 and is_so,
         "probabilities": {
             "home_win": home_win,
             "draw": draw,
@@ -1557,7 +1628,6 @@ def predict_match(
 
 
 def _rate_tier_label(prob: float, min_strong_prob: float = 0.62) -> str:
-    """Return Strong (>= min_strong_prob), Moderate (55% - <min_strong_prob), or Weak (<55%)."""
     if prob >= min_strong_prob:
         return "Strong"
     if prob >= 0.55:
@@ -1590,7 +1660,7 @@ def run_auto_backtest(
     min_strong_prob: float = 0.62,
     calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
 ) -> Dict[str, Any]:
-    """Run expanding-window backtest using Model Implied Myanmar Lines for GD and xG accuracy."""
+    """Run expanding-window backtest using Whole-Number Model Implied Myanmar Lines + Ref."""
     sorted_matches = sorted(finished_matches, key=lambda m: (m.get("matchday") or 0, m.get("utcDate", "")))
     valid = []
     for m in sorted_matches:
@@ -1729,12 +1799,11 @@ def run_auto_backtest(
                 if res_ok:
                     mod_2_hits += 1
 
-        # B. Myanmar Body Line Payout Evaluation (+0.1 to +100 => 100% Hit, -0.1 to -100 => 100% Miss)
         gd_rate = float(pred.get("gd_pred_rate", 0.5))
         fav_actual_gd = float(hg - ag) if est_mm["fav_side"] == "home" else float(ag - hg)
         body_payout = evaluate_asian_handicap_payout(
             goal_diff_for_fav=fav_actual_gd,
-            fav_handicap_abs=float(est_mm["body_line"]),
+            fav_handicap_whole=int(est_mm["body_line"]),
             juice=int(est_mm["body_juice"]),
         )
         if gd_rate >= min_strong_prob:
@@ -1785,20 +1854,19 @@ def run_auto_backtest(
                 if ou_ok:
                     mod_u_hits += 1
 
-        # C. Myanmar Goal Line Payout Evaluation (+0.1 to +100 or > Goal Line => 100% Hit, -0.1 to -100 or < Goal Line => 100% Miss)
         xg_rate = float(pred.get("xg_pred_rate", 0.5))
-        g_line = float(est_mm["goal_line"])
+        g_line = int(est_mm["goal_line"])
         g_juice = int(est_mm["goal_juice"])
         goal_payout = evaluate_totals_payout(
             total_goals=float(actual_tot_goals),
-            goal_line=g_line,
+            goal_line_whole=g_line,
             juice=g_juice,
             side="over",
         )
         xg_hit_flag: Optional[bool] = None
-        if goal_payout >= 0.1 or float(actual_tot_goals) > g_line:
+        if goal_payout >= 0.1 or float(actual_tot_goals) > float(g_line):
             xg_hit_flag = True
-        elif goal_payout <= -0.1 or float(actual_tot_goals) < g_line:
+        elif goal_payout <= -0.1 or float(actual_tot_goals) < float(g_line):
             xg_hit_flag = False
 
         if xg_hit_flag is not None:
@@ -1833,7 +1901,7 @@ def run_auto_backtest(
             "MD": f"MD {md_num}",
             "Match": f"{h_n} vs {a_n}",
             "Score": actual_score,
-            "Est. MM Odds": f"{est_mm['body_display']} / {est_mm['goal_display']}",
+            "Est. MM Odds": f"{est_mm['body_token']} (Ref:{format_ref_line(est_mm['raw_body_line'])}) / {est_mm['goal_token']} (Ref:{format_ref_line(est_mm['raw_goal_line'])})",
             "Status": status_tag,
             "1X2 Pick": res_cell,
             "1X2": "⏭️" if pred_res_prob < 0.55 else ("✅" if res_ok else "❌"),
@@ -2016,7 +2084,6 @@ def build_detailed_burmese_analysis(
 
     lines.append("")
 
-    # (A) 1x2 prediction + Goal Difference Prediction Rate + Myanmar Body Odds Fit
     home_2p = p["home_2plus_goals"] * 100.0
     away_2p = p["away_2plus_goals"] * 100.0
     gd_tier = _rate_tier_label(gd_rate, min_strong_prob)
@@ -2057,7 +2124,6 @@ def build_detailed_burmese_analysis(
 
     lines.append("")
 
-    # (B) O/U prediction + Expected Goals Prediction Rate + Myanmar Goal Line Fit
     xg_tier = _rate_tier_label(xg_rate, min_strong_prob)
     goal_fit = myanmar_bundle["goal_fit"]
     goal_verdict = _fit_verdict_text(goal_fit["profit_prob"], goal_fit["expected_payout"])
@@ -2131,7 +2197,7 @@ def build_detailed_burmese_analysis(
 
 def main() -> None:
     st.title("⚽ Football Prediction Dashboard V8.8")
-    st.caption(f"Model: `{MODEL_VERSION}` • Myanmar Odds Conversion & Handicap/Goal-Line Analytics")
+    st.caption(f"Model: `{MODEL_VERSION}` • Whole-Number Myanmar Odds + Ref Tag, MMT Sessions & S1+SO Priority")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -2149,6 +2215,23 @@ def main() -> None:
         )
         days_ahead = st.slider("Upcoming window (days)", min_value=1, max_value=14, value=7)
         odds_regions = st.text_input("Odds regions", value="uk,eu,us")
+
+        st.header("🌙 MMT Night-to-Morning & S1+SO")
+        session_labels = [opt[0] for opt in SESSION_OPTIONS]
+        session_map = {opt[0]: opt for opt in SESSION_OPTIONS}
+        selected_session_label = st.selectbox(
+            "Session Window (Day N Night + Day N+1 Morning)",
+            session_labels,
+            index=0,
+        )
+        _, session_start_wd, session_desc = session_map[selected_session_label]
+        st.caption(session_desc)
+
+        only_s1_so = st.checkbox(
+            "S1 + SO စုံပွဲများသာ ပြရန် (Strong 1 & Strong O)",
+            value=False,
+            help="ရွေးချယ်ထားသော Session အတွင်း Strong 1 နှင့် Strong O နှစ်ခုလုံး စုံဖြစ်နေသော ပွဲများကိုသာ Priority စစ်ထုတ်ပြပါမည်။",
+        )
 
         st.header("⚙️ Model & Calibration")
         attack_power = st.slider("Attacking power exponent", 0.40, 1.00, DEFAULT_ATTACK_POWER, 0.05)
@@ -2193,13 +2276,74 @@ def main() -> None:
         st.info("Selected window တွင် SCHEDULED / TIMED ပွဲစဉ်များ မတွေ့ရှိပါ။")
         return
 
+    ratings_data = build_ratings_and_xg_stats(finished_raw, attack_power=attack_power)
+
+    session_candidates: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    s1_so_candidates: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+
+    for m in upcoming:
+        if not matches_night_to_morning_session(m.get("utcDate"), session_start_wd):
+            continue
+        h_n = m.get("homeTeam", {}).get("name", "Home")
+        a_n = m.get("awayTeam", {}).get("name", "Away")
+        dt_m = parse_datetime(m.get("utcDate"))
+        pre_pred = predict_match(
+            h_n,
+            a_n,
+            dt_m,
+            ratings_data,
+            home_tactical_adj=home_tac,
+            away_tactical_adj=away_tac,
+            odds_blend_weight=0.0,
+            odds_parsed=None,
+            injury_penalty_home=inj_pen_h,
+            injury_penalty_away=inj_pen_a,
+            calibration_shrink=calibration_shrink,
+        )
+        p_pre = pre_pred["probabilities"]
+        is_s1_m = (p_pre["home_win"] >= p_pre["draw"]) and (p_pre["home_win"] >= p_pre["away_win"]) and (p_pre["home_win"] >= min_strong_prob)
+        is_so_m = p_pre["over25"] >= min_strong_prob
+        pre_pred["is_s1"] = is_s1_m
+        pre_pred["is_so"] = is_so_m
+        pre_pred["is_s1_and_so"] = is_s1_m and is_so_m
+
+        session_candidates.append((m, pre_pred))
+        if pre_pred["is_s1_and_so"]:
+            s1_so_candidates.append((m, pre_pred))
+
+    if only_s1_so:
+        active_pairs = s1_so_candidates
+    else:
+        active_pairs = session_candidates
+
+    if not active_pairs:
+        if only_s1_so:
+            st.warning(
+                f"`{selected_session_label}` အတွင်း **S1 + SO စုံ** ဖြစ်နေသော ပွဲစဉ် လက်ရှိ မတွေ့ရှိပါ။ "
+                "အခြား Session ကို ပြောင်းကြည့်နိုင်ပါသည် သို့မဟုတ် `S1 + SO စုံပွဲများသာ ပြရန်` ကို ဖြုတ်ကြည့်နိုင်ပါသည်။"
+            )
+        else:
+            st.info(f"`{selected_session_label}` အတွင်း ပွဲစဉ်များ မတွေ့ရှိပါ။")
+        return
+
+    if s1_so_candidates:
+        st.success(
+            f"⭐ **Priority S1 + SO (`Strong 1` & `Strong O`) Watchlist ({len(s1_so_candidates)} ပွဲ):** "
+            + " | ".join(
+                f"{m.get('homeTeam', {}).get('name')} vs {m.get('awayTeam', {}).get('name')} "
+                f"(H {pr['probabilities']['home_win']*100:.0f}% / O2.5 {pr['probabilities']['over25']*100:.0f}%)"
+                for m, pr in s1_so_candidates
+            )
+        )
+
     fixture_labels: List[str] = []
     fixture_map: Dict[str, Dict[str, Any]] = {}
-    for m in upcoming:
+    for m, pr in active_pairs:
         h_n = m.get("homeTeam", {}).get("name", "Home")
         a_n = m.get("awayTeam", {}).get("name", "Away")
         dt_str = local_datetime(m.get("utcDate"))
-        lbl = f"{h_n} vs {a_n} ({dt_str})"
+        badge = " ⭐ [S1+SO]" if pr.get("is_s1_and_so") else (" 🟢 [SO]" if pr.get("is_so") else "")
+        lbl = f"{h_n} vs {a_n} ({dt_str}){badge}"
         fixture_labels.append(lbl)
         fixture_map[lbl] = m
 
@@ -2276,7 +2420,6 @@ def main() -> None:
     effective_inj_h = clamp(inj_pen_h + (team_news_summary.get("auto_inj_pen_h") or 0.0), 0.0, 0.35)
     effective_inj_a = clamp(inj_pen_a + (team_news_summary.get("auto_inj_pen_a") or 0.0), 0.0, 0.35)
 
-    ratings_data = build_ratings_and_xg_stats(finished_raw, attack_power=attack_power)
     model = predict_match(
         home_name,
         away_name,
@@ -2314,8 +2457,8 @@ def main() -> None:
     m4.metric("Over 2.5 Goals", f"{p['over25']*100:.1f}%", f"xG {model['expected_total_goals']:.2f}")
     m5.metric("Under 2.5 Goals", f"{p['under25']*100:.1f}%", f"Exp GD {model['expected_gd']:+.2f}")
 
-    # A. Myanmar Odds Conversion Table
-    st.subheader("🇲🇲 မြန်မာကြေး (Myanmar Odds & Lines)")
+    # A. Whole-Number Myanmar Odds Conversion Table + Ref Tag
+    st.subheader("🇲🇲 မြန်မာကြေး (Whole-Number Myanmar Odds + Ref)")
     body_fit = myanmar_bundle["body_fit"]
     goal_fit = myanmar_bundle["goal_fit"]
     ou_side_label = "Over (ဂိုးပေါ်)" if myanmar_bundle["ou_side"] == "over" else "Under (ဂိုးအောက်)"
@@ -2334,7 +2477,7 @@ def main() -> None:
         ],
     ]
     render_html_table(
-        ["ဈေးကွက် (Market)", "မြန်မာကြေး (Myanmar Odds)", "ရင်းမြစ် (Source)", "ကြေးကိုက်နိုင်ခြေ (+0.1% ~ +100%)"],
+        ["ဈေးကွက် (Market)", "မြန်မာကြေး (Whole + Ref)", "ရင်းမြစ် (Source)", "ကြေးကိုက်နိုင်ခြေ (+0.1% ~ +100%)"],
         mm_rows,
     )
 
@@ -2393,7 +2536,7 @@ def main() -> None:
     if backtest.get("evaluated", 0) > 0:
         st.caption(
             f"{season_year}-{season_year+1} ရာသီ Matchday 1 မှစ၍ ကန်ပြီးသား စုစုပေါင်း **{backtest['total_season_matches']}** ပွဲအနက် "
-            f"အစပိုင်း **{warmup_matches}** ပွဲကို အခြေခံထားပြီး ကျန်ပွဲစဉ် **{backtest['evaluated']}** ပွဲလုံးကို Model Implied Myanmar Line ဖြင့် စစ်ဆေးတွက်ချက်ထားပါသည်။"
+            f"အစပိုင်း **{warmup_matches}** ပွဲကို အခြေခံထားပြီး ကျန်ပွဲစဉ် **{backtest['evaluated']}** ပွဲလုံးကို Whole-Number Myanmar Line + Ref ဖြင့် စစ်ဆေးတွက်ချက်ထားပါသည်။"
         )
         ana = backtest["analytics"]
         a1, a2, a3 = st.columns(3)
