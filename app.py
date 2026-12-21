@@ -30,7 +30,7 @@ st.markdown(
     .block-container {
         padding-top: 1rem;
         padding-bottom: 2.5rem;
-        max-width: 1180px;
+        max-width: 1220px;
     }
     .hero-banner {
         background: linear-gradient(135deg, rgba(16, 185, 129, 0.18), rgba(15, 23, 42, 0.92) 55%, rgba(245, 158, 11, 0.14));
@@ -48,7 +48,6 @@ st.markdown(
     }
     .hero-sub { color: #94a3b8; font-size: 0.84rem; margin-top: 3px; }
 
-    /* Styled tabs */
     div[data-testid="stTabs"] [data-baseweb="tab-list"] {
         gap: 8px;
         background: rgba(15, 23, 42, 0.85);
@@ -71,7 +70,6 @@ st.markdown(
     }
     div[data-testid="stTabs"] [data-baseweb="tab-highlight"] { display: none !important; }
 
-    /* Paper-like / 555 grid board */
     .board-wrap {
         background: #f8fafc;
         color: #0f172a;
@@ -102,26 +100,27 @@ st.markdown(
     .board-table {
         width: 100%;
         border-collapse: collapse;
-        font-size: 0.9rem;
+        font-size: 0.88rem;
     }
     .board-table th {
         background: #e2e8f0;
         color: #0f172a;
         border: 1px solid #94a3b8;
-        padding: 6px 8px;
+        padding: 6px 6px;
         text-align: center;
         font-weight: 800;
     }
     .board-table td {
         border: 1px solid #cbd5e1;
-        padding: 6px 8px;
+        padding: 6px 6px;
         vertical-align: middle;
     }
-    .td-time { width: 11%; text-align: center; font-weight: 700; color: #334155; }
-    .td-hdp  { width: 13%; text-align: center; font-weight: 800; color: #0f172a; background: #f1f5f9; }
-    .td-home { width: 29%; text-align: right; font-weight: 700; }
-    .td-away { width: 29%; text-align: left; font-weight: 700; }
-    .td-ou   { width: 18%; text-align: center; font-weight: 800; color: #0f172a; background: #f1f5f9; }
+    .td-time  { width: 10%; text-align: center; font-weight: 700; color: #334155; }
+    .td-hdp   { width: 13%; text-align: center; font-weight: 800; color: #0f172a; background: #f1f5f9; }
+    .td-home  { width: 23%; text-align: right; font-weight: 700; }
+    .td-away  { width: 23%; text-align: left; font-weight: 700; }
+    .td-ahdp  { width: 13%; text-align: center; font-weight: 800; color: #0f172a; background: #f8fafc; }
+    .td-ou    { width: 18%; text-align: center; font-weight: 800; color: #0f172a; background: #e2e8f0; }
     .board-rules {
         background: #e2e8f0;
         color: #0f172a;
@@ -151,14 +150,14 @@ DEFAULT_RULES_MIX = (
     "စည်းကမ်းချက်များ\n"
     "• မောင်း (3–7 သင်း) · အကောက် 20% · Max Limit 100,000 MMK\n"
     "• ဂိုးပေါင်းချည်း ရွေးမရပါ — ဘော်ဒီ/HDP အနည်းဆုံး ၁ သင်း ပါရမည်\n"
-    "• စာရွက်/ဇယားထဲပါသော အသင်းများပါလျှင် ဒိုင်စားမည်"
+    "• ဇယားထဲပါသော အသင်းများပါလျှင် ဒိုင်စားမည်"
 )
 
 DEFAULT_RULES_BD = (
     "စည်းကမ်းချက်များ\n"
     "• BD (ဘော်ဒီ/ရိုးရိုး) Max Limit 100,000 MMK\n"
     "• တစ်ပွဲတည်း ဘော်ဒီ/ဂိုးပေါင်း တွဲမရ\n"
-    "• စာရွက်/ဇယားထဲပါသော အသင်းများပါလျှင် ဒိုင်စားမည်"
+    "• ဇယားထဲပါသော အသင်းများပါလျှင် ဒိုင်စားမည်"
 )
 
 
@@ -176,7 +175,7 @@ def parse_match_line(line: str) -> dict:
     cleaned = " ".join(line.strip().split())
     parts = re.split(r"\s+(?:vs|v|VS|Vs)\s+", cleaned, maxsplit=1)
     if len(parts) != 2:
-        return {"time_text": "", "hdp_text": "-", "home": cleaned, "away": "", "ou_text": "-"}
+        return {"hdp_text": "-", "home": cleaned, "away": "", "away_hdp_text": "-", "ou_text": "-"}
 
     left, right = parts[0].strip(), parts[1].strip()
     if "/" in right:
@@ -192,7 +191,7 @@ def parse_match_line(line: str) -> dict:
         home = left
         hdp_text = "-"
 
-    return {"time_text": "", "hdp_text": hdp_text, "home": home, "away": away, "ou_text": ou_text or "-"}
+    return {"hdp_text": hdp_text, "home": home, "away": away, "away_hdp_text": "-", "ou_text": ou_text or "-"}
 
 
 def record_ledger(conn, user_id: int, entry_type: str, amount: float, detail: str):
@@ -245,6 +244,7 @@ def init_db():
                 hdp_text TEXT NOT NULL DEFAULT '-',
                 home TEXT NOT NULL DEFAULT '',
                 away TEXT NOT NULL DEFAULT '',
+                away_hdp_text TEXT NOT NULL DEFAULT '-',
                 ou_text TEXT NOT NULL DEFAULT '-',
                 home_odds REAL NOT NULL DEFAULT 1.90,
                 away_odds REAL NOT NULL DEFAULT 1.90,
@@ -284,14 +284,17 @@ def init_db():
             """
         )
 
-        # Safe migration for slips
+        # Safe migrations
+        row_cols = _table_columns(conn, "board_rows")
+        if "away_hdp_text" not in row_cols:
+            conn.execute("ALTER TABLE board_rows ADD COLUMN away_hdp_text TEXT NOT NULL DEFAULT '-'")
+
         slip_cols = _table_columns(conn, "slips")
         if "user_id" not in slip_cols:
             conn.execute("ALTER TABLE slips ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
         if "settled_credited" not in slip_cols:
             conn.execute("ALTER TABLE slips ADD COLUMN settled_credited INTEGER NOT NULL DEFAULT 0")
 
-        # Seed boards
         conn.execute(
             "INSERT OR IGNORE INTO boards (board_type, title, board_date, rules_text) VALUES (?, ?, ?, ?)",
             ("MIX", "မောင်းဇယား", today_str, DEFAULT_RULES_MIX),
@@ -301,28 +304,26 @@ def init_db():
             ("BD", "BD ဇယား", today_str, DEFAULT_RULES_BD),
         )
 
-        # Seed users
         if conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"] == 0:
             conn.executemany(
                 "INSERT INTO users (username, balance, note) VALUES (?, ?, ?)",
                 [("user01", 500000, "Demo account"), ("user02", 250000, "Demo account")],
             )
 
-        # Seed rows for MIX & BD
         if conn.execute("SELECT COUNT(*) AS c FROM board_rows").fetchone()["c"] == 0:
             seed_rows = [
-                ("MIX", 1, "6:00", "-60", "ဖီအို", "ဘိုလော့နာ", "3+90"),
-                ("MIX", 2, "7:00", "-50", "ဒမ်စတတ်", "ဂရုသာဖတ်", "3+80"),
-                ("MIX", 3, "7:30", "1-20", "ဗယ်လီကာနို", "မာလာဂါ", "3+10"),
-                ("MIX", 4, "8:30", "2+80", "ဘရိုက်တန်", "အစ်ဆွစ်", "3-10"),
-                ("BD", 1, "22:00", "1-50", "PSG", "လိုင်ယွန်", "4+20"),
-                ("BD", 2, "23:30", "1-80", "ဘိုင်ယန်", "ဟော့ဖန်ဟိန်း", "4-20"),
+                ("MIX", 1, "6:00", "-60", "ဖီအို", "ဘိုလော့နာ", "-", "3+90"),
+                ("MIX", 2, "7:00", "-50", "ဒမ်စတတ်", "ဂရုသာဖတ်", "-", "3+80"),
+                ("MIX", 3, "7:30", "1-20", "ဗယ်လီကာနို", "မာလာဂါ", "-", "3+10"),
+                ("MIX", 4, "8:30", "2+80", "ဘရိုက်တန်", "အစ်ဆွစ်", "-", "3-10"),
+                ("BD", 1, "22:00", "1-50", "PSG", "လိုင်ယွန်", "-", "4+20"),
+                ("BD", 2, "23:30", "1-80", "ဘိုင်ယန်", "ဟော့ဖန်ဟိန်း", "-", "4-20"),
             ]
             conn.executemany(
                 """
                 INSERT INTO board_rows
-                (board_type, sort_order, time_text, hdp_text, home, away, ou_text)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (board_type, sort_order, time_text, hdp_text, home, away, away_hdp_text, ou_text)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 seed_rows,
             )
@@ -448,29 +449,33 @@ def settle_slip(slip_id: int, new_status: str):
             conn.execute("UPDATE slips SET status = ?, settled_credited = 0 WHERE id = ?", (new_status, slip_id))
 
 
-def render_board_card(board_type: str, allow_pick: bool = True):
+def render_board_card(board_type: str, scope: str, allow_pick: bool = True):
     meta = get_board_meta(board_type)
     rows = get_board_rows(board_type)
 
     trs = []
     for r in rows:
+        away_hdp = r.get("away_hdp_text") or "-"
         trs.append(
             f"<tr>"
             f"<td class='td-time'>{r.get('time_text','')}</td>"
             f"<td class='td-hdp'>{r.get('hdp_text','-')}</td>"
             f"<td class='td-home'>{r.get('home','')}</td>"
             f"<td class='td-away'>{r.get('away','')}</td>"
+            f"<td class='td-ahdp'>{away_hdp}</td>"
             f"<td class='td-ou'>{r.get('ou_text','-')}</td>"
             f"</tr>"
         )
     if not trs:
-        trs.append("<tr><td colspan='5' style='text-align:center;padding:12px;color:#64748b;'>ပွဲစဉ် မရှိသေးပါ</td></tr>")
+        trs.append("<tr><td colspan='6' style='text-align:center;padding:12px;color:#64748b;'>ပွဲစဉ် မရှိသေးပါ</td></tr>")
 
     html = (
         f"<div class='board-wrap'>"
         f"<div class='board-titlebar'><span>{meta['title']}</span><span class='board-date'>Date: {meta['board_date']}</span></div>"
         f"<table class='board-table'>"
-        f"<thead><tr><th>Time</th><th>HDP</th><th>Home</th><th>Away</th><th>O/U</th></tr></thead>"
+        f"<thead><tr>"
+        f"<th>အချိန်</th><th>အသင်းပေါက်ကြေး</th><th>အိမ်ကွင်း</th><th>အဝေးကွင်း</th><th>အသင်းပေါက်ကြေး</th><th>ဂိုးပေါင်းကြေး</th>"
+        f"</tr></thead>"
         f"<tbody>{''.join(trs)}</tbody>"
         f"</table>"
         f"<div class='board-rules'>{meta['rules_text']}</div>"
@@ -482,58 +487,60 @@ def render_board_card(board_type: str, allow_pick: bool = True):
         selected_keys = {x["key"] for x in st.session_state.legs}
         with st.expander(f"⚡ {meta['title']} ထဲမှ ရွေးချယ်ရန် ({len(rows)} ပွဲ)", expanded=False):
             for r in rows:
+                away_hdp = r.get("away_hdp_text") or "-"
                 c1, c2, c3, c4 = st.columns(4)
-                k_h = f"{board_type}_{r['id']}_HDP_H"
+
+                sel_h = f"{board_type}_{r['id']}_HDP_H"
                 if c1.button(
-                    f"HDP {r['home']} ({r['hdp_text']})",
-                    key=k_h,
-                    type="primary" if k_h in selected_keys else "secondary",
+                    f"အိမ်ကွင်း {r['home']} ({r['hdp_text']})",
+                    key=f"{scope}_{sel_h}",
+                    type="primary" if sel_h in selected_keys else "secondary",
                     use_container_width=True,
                 ):
                     toggle_leg({
-                        "key": k_h, "row_id": f"{board_type}_{r['id']}", "market": "HDP",
-                        "label": f"[{board_type}] {r['home']} HDP ({r['hdp_text']})",
+                        "key": sel_h, "row_id": f"{board_type}_{r['id']}", "market": "HDP",
+                        "label": f"[{board_type}] {r['home']} ({r['hdp_text']})",
                         "odds": float(r.get("home_odds") or 1.90),
                     })
                     st.rerun()
 
-                k_a = f"{board_type}_{r['id']}_HDP_A"
+                sel_a = f"{board_type}_{r['id']}_HDP_A"
                 if c2.button(
-                    f"HDP {r['away']}",
-                    key=k_a,
-                    type="primary" if k_a in selected_keys else "secondary",
+                    f"အဝေးကွင်း {r['away']} ({away_hdp})",
+                    key=f"{scope}_{sel_a}",
+                    type="primary" if sel_a in selected_keys else "secondary",
                     use_container_width=True,
                 ):
                     toggle_leg({
-                        "key": k_a, "row_id": f"{board_type}_{r['id']}", "market": "HDP",
-                        "label": f"[{board_type}] {r['away']} HDP ({r['hdp_text']})",
+                        "key": sel_a, "row_id": f"{board_type}_{r['id']}", "market": "HDP",
+                        "label": f"[{board_type}] {r['away']} ({away_hdp})",
                         "odds": float(r.get("away_odds") or 1.90),
                     })
                     st.rerun()
 
-                k_o = f"{board_type}_{r['id']}_OU_O"
+                sel_o = f"{board_type}_{r['id']}_OU_O"
                 if c3.button(
                     f"Over ({r['ou_text']})",
-                    key=k_o,
-                    type="primary" if k_o in selected_keys else "secondary",
+                    key=f"{scope}_{sel_o}",
+                    type="primary" if sel_o in selected_keys else "secondary",
                     use_container_width=True,
                 ):
                     toggle_leg({
-                        "key": k_o, "row_id": f"{board_type}_{r['id']}", "market": "OU",
+                        "key": sel_o, "row_id": f"{board_type}_{r['id']}", "market": "OU",
                         "label": f"[{board_type}] {r['home']} Over ({r['ou_text']})",
                         "odds": float(r.get("over_odds") or 1.90),
                     })
                     st.rerun()
 
-                k_u = f"{board_type}_{r['id']}_OU_U"
+                sel_u = f"{board_type}_{r['id']}_OU_U"
                 if c4.button(
                     f"Under ({r['ou_text']})",
-                    key=k_u,
-                    type="primary" if k_u in selected_keys else "secondary",
+                    key=f"{scope}_{sel_u}",
+                    type="primary" if sel_u in selected_keys else "secondary",
                     use_container_width=True,
                 ):
                     toggle_leg({
-                        "key": k_u, "row_id": f"{board_type}_{r['id']}", "market": "OU",
+                        "key": sel_u, "row_id": f"{board_type}_{r['id']}", "market": "OU",
                         "label": f"[{board_type}] {r['home']} Under ({r['ou_text']})",
                         "odds": float(r.get("under_odds") or 1.90),
                     })
@@ -543,32 +550,33 @@ def render_board_card(board_type: str, allow_pick: bool = True):
 def render_boards_tab():
     sub_all, sub_mix, sub_bd = st.tabs(["📊 နှစ်ခုလုံး (မောင်း + BD)", "🎯 မောင်းဇယား", "🛡️ BD ဇယား"])
     with sub_all:
-        render_board_card("MIX", allow_pick=True)
-        render_board_card("BD", allow_pick=True)
+        render_board_card("MIX", scope="all", allow_pick=True)
+        render_board_card("BD", scope="all", allow_pick=True)
     with sub_mix:
-        render_board_card("MIX", allow_pick=True)
+        render_board_card("MIX", scope="mix", allow_pick=True)
     with sub_bd:
-        render_board_card("BD", allow_pick=True)
+        render_board_card("BD", scope="bd", allow_pick=True)
 
 
-def render_admin_board_editor(board_type: str):
+def render_admin_board_editor(board_type: str, scope: str):
     meta = get_board_meta(board_type)
     rows = get_board_rows(board_type)
 
     st.markdown(f"### {meta['title']} Manual Editor")
     c_d, c_t = st.columns([1, 2])
-    new_date = c_d.text_input("Date", value=meta["board_date"], key=f"date_{board_type}")
-    new_title = c_t.text_input("ခေါင်းစဉ်", value=meta["title"], key=f"title_{board_type}")
-    new_rules = st.text_area("စည်းကမ်းချက်များ", value=meta["rules_text"], height=110, key=f"rules_{board_type}")
+    new_date = c_d.text_input("Date", value=meta["board_date"], key=f"{scope}_date_{board_type}")
+    new_title = c_t.text_input("ခေါင်းစဉ်", value=meta["title"], key=f"{scope}_title_{board_type}")
+    new_rules = st.text_area("စည်းကမ်းချက်များ", value=meta["rules_text"], height=110, key=f"{scope}_rules_{board_type}")
 
     df_init = pd.DataFrame(
         [
             {
-                "Time": r["time_text"],
-                "HDP": r["hdp_text"],
-                "Home": r["home"],
-                "Away": r["away"],
-                "O/U": r["ou_text"],
+                "အချိန်": r["time_text"],
+                "အသင်းပေါက်ကြေး": r["hdp_text"],
+                "အိမ်ကွင်း": r["home"],
+                "အဝေးကွင်း": r["away"],
+                "အဝေးပေါက်ကြေး": r.get("away_hdp_text") or "-",
+                "ဂိုးပေါင်းကြေး": r["ou_text"],
                 "HomeOdds": float(r["home_odds"]),
                 "AwayOdds": float(r["away_odds"]),
                 "OverOdds": float(r["over_odds"]),
@@ -576,17 +584,20 @@ def render_admin_board_editor(board_type: str):
             }
             for r in rows
         ],
-        columns=["Time", "HDP", "Home", "Away", "O/U", "HomeOdds", "AwayOdds", "OverOdds", "UnderOdds"],
+        columns=[
+            "အချိန်", "အသင်းပေါက်ကြေး", "အိမ်ကွင်း", "အဝေးကွင်း",
+            "အဝေးပေါက်ကြေး", "ဂိုးပေါင်းကြေး", "HomeOdds", "AwayOdds", "OverOdds", "UnderOdds",
+        ],
     )
 
     edited_df = st.data_editor(
         df_init,
         num_rows="dynamic",
         use_container_width=True,
-        key=f"editor_{board_type}",
+        key=f"{scope}_editor_{board_type}",
     )
 
-    if st.button(f"💾 {meta['title']} သိမ်းမည်", type="primary", key=f"save_{board_type}"):
+    if st.button(f"💾 {meta['title']} သိမ်းမည်", type="primary", key=f"{scope}_save_{board_type}"):
         with get_conn() as conn:
             conn.execute(
                 "UPDATE boards SET title = ?, board_date = ?, rules_text = ? WHERE board_type = ?",
@@ -594,24 +605,25 @@ def render_admin_board_editor(board_type: str):
             )
             conn.execute("DELETE FROM board_rows WHERE board_type = ?", (board_type,))
             for idx, rec in edited_df.iterrows():
-                home = str(rec.get("Home") or "").strip()
-                away = str(rec.get("Away") or "").strip()
+                home = str(rec.get("အိမ်ကွင်း") or "").strip()
+                away = str(rec.get("အဝေးကွင်း") or "").strip()
                 if not home and not away:
                     continue
                 conn.execute(
                     """
                     INSERT INTO board_rows
-                    (board_type, sort_order, time_text, hdp_text, home, away, ou_text, home_odds, away_odds, over_odds, under_odds)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (board_type, sort_order, time_text, hdp_text, home, away, away_hdp_text, ou_text, home_odds, away_odds, over_odds, under_odds)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         board_type,
                         int(idx) + 1,
-                        str(rec.get("Time") or "").strip(),
-                        str(rec.get("HDP") or "-").strip(),
+                        str(rec.get("အချိန်") or "").strip(),
+                        str(rec.get("အသင်းပေါက်ကြေး") or "-").strip(),
                         home,
                         away,
-                        str(rec.get("O/U") or "-").strip(),
+                        str(rec.get("အဝေးပေါက်ကြေး") or "-").strip(),
+                        str(rec.get("ဂိုးပေါင်းကြေး") or "-").strip(),
                         float(rec.get("HomeOdds") or 1.90),
                         float(rec.get("AwayOdds") or 1.90),
                         float(rec.get("OverOdds") or 1.90),
@@ -622,9 +634,9 @@ def render_admin_board_editor(board_type: str):
         st.rerun()
 
     st.caption("Bulk Paste Helper (ဥပမာ: `PSG 1-50 Vs လိုင်ယွန်/4+20`)")
-    bulk_text = st.text_area("အမြန်ထည့်ရန်", height=75, key=f"bulk_{board_type}")
-    bulk_time = st.text_input("Time (optional)", value="22:00", key=f"btime_{board_type}")
-    if st.button(f"➕ Bulk Append ({board_type})", key=f"bapp_{board_type}"):
+    bulk_text = st.text_area("အမြန်ထည့်ရန်", height=75, key=f"{scope}_bulk_{board_type}")
+    bulk_time = st.text_input("အချိန် (optional)", value="22:00", key=f"{scope}_btime_{board_type}")
+    if st.button(f"➕ Bulk Append ({board_type})", key=f"{scope}_bapp_{board_type}"):
         lines = [x.strip() for x in bulk_text.splitlines() if x.strip()]
         if lines:
             with get_conn() as conn:
@@ -637,10 +649,10 @@ def render_admin_board_editor(board_type: str):
                     conn.execute(
                         """
                         INSERT INTO board_rows
-                        (board_type, sort_order, time_text, hdp_text, home, away, ou_text)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        (board_type, sort_order, time_text, hdp_text, home, away, away_hdp_text, ou_text)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (board_type, max_ord + i + 1, bulk_time.strip(), p["hdp_text"], p["home"], p["away"], p["ou_text"]),
+                        (board_type, max_ord + i + 1, bulk_time.strip(), p["hdp_text"], p["home"], p["away"], p["away_hdp_text"], p["ou_text"]),
                     )
             st.success(f"{len(lines)} ပွဲ ထည့်ပြီးပါပြီ။")
             st.rerun()
@@ -817,9 +829,9 @@ with t1:
 with t2:
     sub_m, sub_b = st.tabs(["🎯 မောင်းဇယား Edit", "🛡️ BD ဇယား Edit"])
     with sub_m:
-        render_admin_board_editor("MIX")
+        render_admin_board_editor("MIX", scope="adm_mix")
     with sub_b:
-        render_admin_board_editor("BD")
+        render_admin_board_editor("BD", scope="adm_bd")
 with t3:
     render_users_tab()
 with t4:
