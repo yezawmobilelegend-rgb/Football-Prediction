@@ -16,20 +16,144 @@ st.set_page_config(page_title="555 Mix Compact (Streamlit)", layout="wide")
 st.markdown(
     """
     <style>
-    .block-container { padding-top: 1rem; padding-bottom: 2rem; }
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&display=swap');
+
+    .stApp {
+        background:
+            radial-gradient(circle at 12% 0%, rgba(16, 185, 129, 0.14), transparent 36%),
+            radial-gradient(circle at 90% 10%, rgba(56, 189, 248, 0.12), transparent 34%),
+            #090d14;
+        color: #e6edf3;
+        font-family: 'Inter', sans-serif;
+    }
+    .block-container {
+        padding-top: 1.1rem;
+        padding-bottom: 2.5rem;
+        max-width: 1120px;
+    }
+
+    /* Hero header */
+    .hero-banner {
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.18), rgba(15, 23, 42, 0.92) 55%, rgba(245, 158, 11, 0.14));
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 16px;
+        padding: 16px 20px;
+        margin-bottom: 14px;
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+    }
+    .hero-title {
+        font-size: 1.55rem;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        margin: 0;
+        background: linear-gradient(90deg, #ffffff, #6ee7b7, #fbbf24);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+    }
+    .hero-sub {
+        margin-top: 4px;
+        color: #94a3b8;
+        font-size: 0.85rem;
+    }
+
+    /* Stylish segmented tab bar */
+    div[data-testid="stTabs"] [data-baseweb="tab-list"] {
+        gap: 8px;
+        background: rgba(15, 23, 42, 0.82);
+        padding: 7px;
+        border-radius: 14px;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+    div[data-testid="stTabs"] [data-baseweb="tab-list"]::-webkit-scrollbar {
+        display: none;
+    }
+    div[data-testid="stTabs"] [data-baseweb="tab"] {
+        height: 44px;
+        border-radius: 10px;
+        padding: 0 16px;
+        color: #94a3b8;
+        font-weight: 700;
+        font-size: 0.88rem;
+        white-space: nowrap;
+        background: transparent;
+        border: 1px solid transparent;
+        transition: all 0.18s ease;
+    }
+    div[data-testid="stTabs"] [data-baseweb="tab"]:hover {
+        color: #f8fafc;
+        background: rgba(255, 255, 255, 0.06);
+        border-color: rgba(148, 163, 184, 0.25);
+        transform: translateY(-1px);
+    }
+    div[data-testid="stTabs"] [aria-selected="true"] {
+        color: #06281e !important;
+        background: linear-gradient(135deg, #34d399, #10b981) !important;
+        border-color: rgba(167, 243, 208, 0.6) !important;
+        box-shadow: 0 6px 18px rgba(16, 185, 129, 0.32);
+    }
+    div[data-testid="stTabs"] [data-baseweb="tab-highlight"] {
+        display: none !important;
+    }
+
+    /* Compact 555 Mix board */
     .mix-header {
-        background: #141821; color: #e6edf3; padding: 6px 10px;
-        border-radius: 6px 6px 0 0; font-size: 0.85rem; font-weight: 600;
-        border: 1px solid #2b3344; border-bottom: none;
+        background: linear-gradient(90deg, #132238, #192b45);
+        color: #f1f5f9;
+        padding: 9px 13px;
+        border-radius: 12px 12px 0 0;
+        font-size: 0.86rem;
+        font-weight: 700;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-bottom: none;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .mix-pill {
+        background: rgba(16, 185, 129, 0.18);
+        color: #6ee7b7;
+        border: 1px solid rgba(110, 231, 183, 0.35);
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.75rem;
     }
     .mix-line {
-        background: #0e1117; color: #cbd5e1; padding: 5px 10px;
-        font-size: 0.82rem; border-left: 1px solid #2b3344; border-right: 1px solid #2b3344;
+        background: rgba(15, 23, 42, 0.92);
+        color: #e2e8f0;
+        padding: 8px 13px;
+        font-size: 0.88rem;
+        border-left: 1px solid rgba(148, 163, 184, 0.2);
+        border-right: 1px solid rgba(148, 163, 184, 0.2);
+        border-top: 1px solid rgba(148, 163, 184, 0.12);
+        margin-top: 6px;
     }
+    .mix-id {
+        color: #fbbf24;
+        font-weight: 800;
+        margin-right: 6px;
+    }
+
+    /* Sidebar user card */
     .user-card {
-        background: #121722; border: 1px solid #2b3344; border-radius: 8px;
-        padding: 10px 12px; margin-bottom: 10px; color: #e6edf3;
+        background: linear-gradient(145deg, rgba(16, 185, 129, 0.14), rgba(15, 23, 42, 0.95));
+        border: 1px solid rgba(52, 211, 153, 0.35);
+        border-radius: 12px;
+        padding: 12px 14px;
+        margin: 6px 0 12px 0;
+        color: #f8fafc;
     }
+    .badge {
+        display: inline-block;
+        padding: 2px 9px;
+        border-radius: 999px;
+        font-size: 0.74rem;
+        font-weight: 700;
+    }
+    .badge-win { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.45); }
+    .badge-lose { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
+    .badge-pending { background: rgba(245, 158, 11, 0.2); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.45); }
     </style>
     """,
     unsafe_allow_html=True,
@@ -44,103 +168,6 @@ def get_conn():
 
 def _table_columns(conn, table: str) -> set[str]:
     return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-
-
-def init_db():
-    with get_conn() as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                balance REAL NOT NULL DEFAULT 0,
-                note TEXT NOT NULL DEFAULT ''
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS matches (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                raw_line TEXT NOT NULL,
-                home TEXT NOT NULL,
-                hdp_text TEXT NOT NULL,
-                away TEXT NOT NULL,
-                ou_text TEXT NOT NULL,
-                home_odds REAL NOT NULL DEFAULT 1.90,
-                away_odds REAL NOT NULL DEFAULT 1.90,
-                over_odds REAL NOT NULL DEFAULT 1.90,
-                under_odds REAL NOT NULL DEFAULT 1.90,
-                status TEXT NOT NULL DEFAULT 'OPEN'
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS slips (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                created_at TEXT NOT NULL,
-                slip_type TEXT NOT NULL,
-                stake REAL NOT NULL,
-                gross_payout REAL NOT NULL,
-                tax_amount REAL NOT NULL,
-                net_payout REAL NOT NULL,
-                legs_json TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'PENDING',
-                settled_credited INTEGER NOT NULL DEFAULT 0,
-                FOREIGN KEY (user_id) REFERENCES users(id)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS ledger (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                created_at TEXT NOT NULL,
-                entry_type TEXT NOT NULL,
-                amount REAL NOT NULL,
-                balance_after REAL NOT NULL,
-                detail TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id)
-            )
-            """
-        )
-
-        # Safe migration if upgrading from older schema
-        slip_cols = _table_columns(conn, "slips")
-        if "user_id" not in slip_cols:
-            conn.execute("ALTER TABLE slips ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
-        if "settled_credited" not in slip_cols:
-            conn.execute("ALTER TABLE slips ADD COLUMN settled_credited INTEGER NOT NULL DEFAULT 0")
-
-        if conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"] == 0:
-            conn.executemany(
-                "INSERT INTO users (username, balance, note) VALUES (?, ?, ?)",
-                [
-                    ("user01", 500000, "Demo account"),
-                    ("user02", 250000, "Demo account"),
-                ],
-            )
-
-        if conn.execute("SELECT COUNT(*) AS c FROM matches").fetchone()["c"] == 0:
-            seed_lines = [
-                "PSG 1-50 Vs လိုင်ယွန်/4+20",
-                "ဘိုင်ယန် 1-80 Vs ဟော့ဖန်ဟိန်း/4-20",
-                "အာဆင်နယ် 0-50 Vs ချဲလ်ဆီး/2+80",
-                "လီဗာပူး 0-25 Vs မန်စီးတီး/3=",
-            ]
-            for line in seed_lines:
-                parsed = parse_match_line(line)
-                conn.execute(
-                    """
-                    INSERT INTO matches
-                    (raw_line, home, hdp_text, away, ou_text, home_odds, away_odds, over_odds, under_odds)
-                    VALUES (?, ?, ?, ?, ?, 1.90, 1.90, 1.90, 1.90)
-                    """,
-                    (line, parsed["home"], parsed["hdp_text"], parsed["away"], parsed["ou_text"]),
-                )
 
 
 def parse_match_line(line: str) -> dict:
@@ -160,7 +187,6 @@ def parse_match_line(line: str) -> dict:
     else:
         away, ou_text = right, "-"
 
-    # Extract trailing handicap token like 1-50, 0-25, 1+20, =, 0=
     m = re.match(r"^(.*?)\s+([+-]?\d*(?:[+-]\d+|=))$", left)
     if m:
         home = m.group(1).strip()
@@ -189,6 +215,118 @@ def adjust_user_balance(user_id: int, delta: float, entry_type: str, detail: str
         record_ledger(conn, user_id, entry_type, delta, detail)
 
 
+def init_db():
+    with get_conn() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                balance REAL NOT NULL DEFAULT 0,
+                note TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS matches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                raw_line TEXT NOT NULL DEFAULT '',
+                home TEXT NOT NULL DEFAULT '',
+                hdp_text TEXT NOT NULL DEFAULT '-',
+                away TEXT NOT NULL DEFAULT '',
+                ou_text TEXT NOT NULL DEFAULT '-',
+                home_odds REAL NOT NULL DEFAULT 1.90,
+                away_odds REAL NOT NULL DEFAULT 1.90,
+                over_odds REAL NOT NULL DEFAULT 1.90,
+                under_odds REAL NOT NULL DEFAULT 1.90,
+                status TEXT NOT NULL DEFAULT 'OPEN'
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS slips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                slip_type TEXT NOT NULL,
+                stake REAL NOT NULL,
+                gross_payout REAL NOT NULL,
+                tax_amount REAL NOT NULL,
+                net_payout REAL NOT NULL,
+                legs_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                settled_credited INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                entry_type TEXT NOT NULL,
+                amount REAL NOT NULL,
+                balance_after REAL NOT NULL,
+                detail TEXT NOT NULL
+            )
+            """
+        )
+
+        # Safe schema migrations for legacy SQLite files
+        match_cols = _table_columns(conn, "matches")
+        match_migrations = [
+            ("raw_line", "TEXT NOT NULL DEFAULT ''"),
+            ("home", "TEXT NOT NULL DEFAULT ''"),
+            ("hdp_text", "TEXT NOT NULL DEFAULT '-'"),
+            ("away", "TEXT NOT NULL DEFAULT ''"),
+            ("ou_text", "TEXT NOT NULL DEFAULT '-'"),
+            ("home_odds", "REAL NOT NULL DEFAULT 1.90"),
+            ("away_odds", "REAL NOT NULL DEFAULT 1.90"),
+            ("over_odds", "REAL NOT NULL DEFAULT 1.90"),
+            ("under_odds", "REAL NOT NULL DEFAULT 1.90"),
+            ("status", "TEXT NOT NULL DEFAULT 'OPEN'"),
+        ]
+        for col, col_def in match_migrations:
+            if col not in match_cols:
+                conn.execute(f"ALTER TABLE matches ADD COLUMN {col} {col_def}")
+
+        slip_cols = _table_columns(conn, "slips")
+        if "user_id" not in slip_cols:
+            conn.execute("ALTER TABLE slips ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+        if "settled_credited" not in slip_cols:
+            conn.execute("ALTER TABLE slips ADD COLUMN settled_credited INTEGER NOT NULL DEFAULT 0")
+
+        if conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"] == 0:
+            conn.executemany(
+                "INSERT INTO users (username, balance, note) VALUES (?, ?, ?)",
+                [
+                    ("user01", 500000, "Demo account"),
+                    ("user02", 250000, "Demo account"),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) AS c FROM matches").fetchone()["c"] == 0:
+            seed_lines = [
+                "PSG 1-50 Vs လိုင်ယွန်/4+20",
+                "ဘိုင်ယန် 1-80 Vs ဟော့ဖန်ဟိန်း/4-20",
+                "အာဆင်နယ် 0-50 Vs ချဲလ်ဆီး/2+80",
+                "လီဗာပူး 0-25 Vs မန်စီးတီး/3=",
+            ]
+            for line in seed_lines:
+                p = parse_match_line(line)
+                conn.execute(
+                    """
+                    INSERT INTO matches
+                    (raw_line, home, hdp_text, away, ou_text, home_odds, away_odds, over_odds, under_odds)
+                    VALUES (?, ?, ?, ?, ?, 1.90, 1.90, 1.90, 1.90)
+                    """,
+                    (line, p["home"], p["hdp_text"], p["away"], p["ou_text"]),
+                )
+
+
 def init_session():
     if "slip_mode" not in st.session_state:
         st.session_state.slip_mode = "MIX"
@@ -207,7 +345,6 @@ def toggle_leg(leg: dict):
         st.session_state.legs.pop(existing_idx)
         return
 
-    # Prevent conflicting picks from the same match
     st.session_state.legs = [x for x in st.session_state.legs if x["match_id"] != leg["match_id"]]
 
     if mode == "SINGLE":
@@ -260,8 +397,7 @@ def place_slip(user_id: int, mode: str, stake: float, legs: list[dict]):
         bal = conn.execute("SELECT balance FROM users WHERE id = ?", (user_id,)).fetchone()["balance"]
         if bal < stake:
             raise ValueError("Insufficient balance")
-        new_bal = bal - stake
-        conn.execute("UPDATE users SET balance = ? WHERE id = ?", (new_bal, user_id))
+        conn.execute("UPDATE users SET balance = ? WHERE id = ?", (bal - stake, user_id))
         cur = conn.execute(
             """
             INSERT INTO slips
@@ -270,8 +406,7 @@ def place_slip(user_id: int, mode: str, stake: float, legs: list[dict]):
             """,
             (user_id, now, mode, stake, gross, tax, net, json.dumps(legs, ensure_ascii=False)),
         )
-        slip_id = cur.lastrowid
-        record_ledger(conn, user_id, "BET_DEBIT", -stake, f"Slip #{slip_id} ({mode}) stake deducted")
+        record_ledger(conn, user_id, "BET_DEBIT", -stake, f"Slip #{cur.lastrowid} ({mode}) stake deducted")
 
 
 def settle_slip(slip_id: int, new_status: str):
@@ -291,7 +426,6 @@ def settle_slip(slip_id: int, new_status: str):
             else:
                 conn.execute("UPDATE slips SET status = 'WIN' WHERE id = ?", (slip_id,))
         else:
-            # Revert previous credit if changing away from WIN
             if credited == 1:
                 conn.execute("UPDATE users SET balance = balance - ? WHERE id = ?", (net, user_id))
                 record_ledger(conn, user_id, "REVERT_CREDIT", -net, f"Slip #{slip_id} credit reverted")
@@ -309,65 +443,73 @@ def render_matches_compact():
     selected_keys = {x["key"] for x in st.session_state.legs}
 
     st.markdown(
-        '<div class="mix-header">555 MIX BOARD (NO LEAGUE SPLIT) — နှိပ်၍ ရွေးပါ</div>',
+        f'<div class="mix-header"><span>⚡ 555 MIX COMPACT BOARD</span><span class="mix-pill">{len(matches)} MATCHES · NO LEAGUE SPLIT</span></div>',
         unsafe_allow_html=True,
     )
 
     for m in matches:
-        line_text = m["raw_line"] or f"{m['home']} {m['hdp_text']} Vs {m['away']}/{m['ou_text']}"
-        st.markdown(f'<div class="mix-line"><b>#{m["id"]}</b> {line_text}</div>', unsafe_allow_html=True)
+        home = m.get("home") or ""
+        away = m.get("away") or "Away"
+        hdp_text = m.get("hdp_text") or "-"
+        ou_text = m.get("ou_text") or "-"
+        line_text = m.get("raw_line") or f"{home} {hdp_text} Vs {away}/{ou_text}"
+
+        st.markdown(
+            f'<div class="mix-line"><span class="mix-id">#{m["id"]}</span>{line_text}</div>',
+            unsafe_allow_html=True,
+        )
 
         c1, c2, c3, c4 = st.columns(4)
 
         k_h = f"{m['id']}_HDP_HOME"
         if c1.button(
-            f"HDP {m['home']} ({m['hdp_text']})",
+            f"HDP {home} ({hdp_text})",
             key=k_h,
             type="primary" if k_h in selected_keys else "secondary",
             use_container_width=True,
         ):
             toggle_leg({
                 "key": k_h, "match_id": m["id"], "market": "HDP",
-                "label": f"{m['home']} HDP ({m['hdp_text']})", "odds": float(m["home_odds"]),
+                "label": f"{home} HDP ({hdp_text})", "odds": float(m.get("home_odds") or 1.90),
             })
             st.rerun()
 
         k_a = f"{m['id']}_HDP_AWAY"
         if c2.button(
-            f"HDP {m['away'] or 'Away'}",
+            f"HDP {away}",
             key=k_a,
             type="primary" if k_a in selected_keys else "secondary",
             use_container_width=True,
         ):
             toggle_leg({
                 "key": k_a, "match_id": m["id"], "market": "HDP",
-                "label": f"{m['away'] or 'Away'} HDP ({m['hdp_text']})", "odds": float(m["away_odds"]),
+                "label": f"{away} HDP ({hdp_text})", "odds": float(m.get("away_odds") or 1.90),
             })
             st.rerun()
 
         k_o = f"{m['id']}_OU_OVER"
         if c3.button(
-            f"Over ({m['ou_text']})",
+            f"Over ({ou_text})",
             key=k_o,
             type="primary" if k_o in selected_keys else "secondary",
             use_container_width=True,
         ):
             toggle_leg({
                 "key": k_o, "match_id": m["id"], "market": "OU",
-                "label": f"{m['home']} Over ({m['ou_text']})", "odds": float(m["over_odds"]),
+                "label": f"{home} Over ({ou_text})", "odds": float(m.get("over_odds") or 1.90),
             })
             st.rerun()
 
         k_u = f"{m['id']}_OU_UNDER"
         if c4.button(
-            f"Under ({m['ou_text']})",
+            f"Under ({ou_text})",
             key=k_u,
             type="primary" if k_u in selected_keys else "secondary",
             use_container_width=True,
         ):
             toggle_leg({
                 "key": k_u, "match_id": m["id"], "market": "OU",
-                "label": f"{m['home']} Under ({m['ou_text']})", "odds": float(m["under_odds"]),
+                "label": f"{home} Under ({ou_text})", "odds": float(m.get("under_odds") or 1.90),
             })
             st.rerun()
 
@@ -395,7 +537,9 @@ def render_sidebar_slip():
     active_user = user_map[selected_uid]
 
     st.markdown(
-        f'<div class="user-card"><b>{active_user["username"]}</b><br>လက်ကျန်ငွေ: <b>{active_user["balance"]:,.0f} ကျပ်</b></div>',
+        f'<div class="user-card"><div style="font-size:0.8rem;color:#94a3b8;">ACTIVE ACCOUNT</div>'
+        f'<div style="font-size:1.05rem;font-weight:800;">{active_user["username"]}</div>'
+        f'<div style="font-size:1.1rem;color:#6ee7b7;font-weight:700;margin-top:4px;">{active_user["balance"]:,.0f} ကျပ်</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -483,10 +627,11 @@ def render_admin_tab():
     st.divider()
     st.subheader("ပွဲစဉ်များ ဖျက်ရန်")
     with get_conn() as conn:
-        rows = [dict(r) for r in conn.execute("SELECT id, raw_line FROM matches ORDER BY id DESC").fetchall()]
+        rows = [dict(r) for r in conn.execute("SELECT id, raw_line, home, hdp_text, away, ou_text FROM matches ORDER BY id DESC").fetchall()]
     for r in rows:
+        label = r.get("raw_line") or f"{r.get('home','')} {r.get('hdp_text','-')} Vs {r.get('away','')}/{r.get('ou_text','-')}"
         c1, c2 = st.columns([8, 1])
-        c1.write(f"#{r['id']} — {r['raw_line']}")
+        c1.write(f"#{r['id']} — {label}")
         if c2.button("ဖျက်", key=f"del_m_{r['id']}"):
             with get_conn() as conn:
                 conn.execute("DELETE FROM matches WHERE id = ?", (r["id"],))
@@ -543,7 +688,7 @@ def render_users_tab():
             for r in conn.execute(
                 """
                 SELECT l.*, u.username
-                FROM ledger l JOIN users u ON l.user_id = u.id
+                FROM ledger l LEFT JOIN users u ON l.user_id = u.id
                 ORDER BY l.id DESC LIMIT 100
                 """
             ).fetchall()
@@ -559,8 +704,8 @@ def render_history_tab():
             dict(r)
             for r in conn.execute(
                 """
-                SELECT s.*, u.username
-                FROM slips s JOIN users u ON s.user_id = u.id
+                SELECT s.*, COALESCE(u.username, 'user01') AS username
+                FROM slips s LEFT JOIN users u ON s.user_id = u.id
                 ORDER BY s.id DESC
                 """
             ).fetchall()
@@ -572,9 +717,15 @@ def render_history_tab():
 
     for s in slips:
         legs = json.loads(s["legs_json"])
+        status = s["status"]
+        badge_cls = "badge-win" if status == "WIN" else ("badge-lose" if status == "LOSE" else "badge-pending")
         with st.container(border=True):
             c1, c2, c3 = st.columns([3, 2, 3])
-            c1.markdown(f"**#{s['id']}** · `{s['username']}` · `{s['slip_type']}` · **`{s['status']}`**")
+            c1.markdown(
+                f"**#{s['id']}** · `{s['username']}` · `{s['slip_type']}` "
+                f'<span class="badge {badge_cls}">{status}</span>',
+                unsafe_allow_html=True,
+            )
             c2.caption(s["created_at"])
             c3.write(f"Stake: **-{s['stake']:,.0f}** | (+) Win: **+{s['net_payout']:,.0f}**")
 
@@ -596,12 +747,30 @@ def render_history_tab():
 init_db()
 init_session()
 
-st.title("⚽ 555 Mix Compact (Streamlit)")
+with get_conn() as conn:
+    match_cnt = conn.execute("SELECT COUNT(*) AS c FROM matches").fetchone()["c"]
+    user_cnt = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+    pending_cnt = conn.execute("SELECT COUNT(*) AS c FROM slips WHERE status = 'PENDING'").fetchone()["c"]
+
+st.markdown(
+    f"""
+    <div class="hero-banner">
+        <div class="hero-title">⚽ 555 MIX COMPACT</div>
+        <div class="hero-sub">Manual Odds · မောင်း 3–7 သင်း · အကောက် 20% · ဘော်ဒီ/HDP ≥ 1 · Max 100,000 MMK</div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 with st.sidebar:
     render_sidebar_slip()
 
-t1, t2, t3, t4 = st.tabs(["📋 ကြေးစာရင်း", "🛠️ Admin ထည့်ရန်", "👤 Users & Balance", "🧾 စလစ်မှတ်တမ်း"])
+t1, t2, t3, t4 = st.tabs([
+    f"📋 ကြေးစာရင်း ({match_cnt})",
+    "🛠️ Admin ထည့်ရန်",
+    f"👤 Users & Balance ({user_cnt})",
+    f"🧾 စလစ်မှတ်တမ်း ({pending_cnt})",
+])
 with t1:
     render_matches_compact()
 with t2:
