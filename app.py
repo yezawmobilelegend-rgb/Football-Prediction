@@ -1,5 +1,5 @@
-
 import json
+import re
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -11,7 +11,29 @@ MIN_MIX_LEGS = 3
 MAX_MIX_LEGS = 7
 MIX_TAX_RATE = 0.20  # 20% အကောက်
 
-st.set_page_config(page_title="555 Mix Local (Streamlit)", layout="wide")
+st.set_page_config(page_title="555 Mix Compact (Streamlit)", layout="wide")
+
+st.markdown(
+    """
+    <style>
+    .block-container { padding-top: 1rem; padding-bottom: 2rem; }
+    .mix-header {
+        background: #141821; color: #e6edf3; padding: 6px 10px;
+        border-radius: 6px 6px 0 0; font-size: 0.85rem; font-weight: 600;
+        border: 1px solid #2b3344; border-bottom: none;
+    }
+    .mix-line {
+        background: #0e1117; color: #cbd5e1; padding: 5px 10px;
+        font-size: 0.82rem; border-left: 1px solid #2b3344; border-right: 1px solid #2b3344;
+    }
+    .user-card {
+        background: #121722; border: 1px solid #2b3344; border-radius: 8px;
+        padding: 10px 12px; margin-bottom: 10px; color: #e6edf3;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 def get_conn():
@@ -20,22 +42,35 @@ def get_conn():
     return conn
 
 
+def _table_columns(conn, table: str) -> set[str]:
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
 def init_db():
     with get_conn() as conn:
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                balance REAL NOT NULL DEFAULT 0,
+                note TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS matches (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                league TEXT NOT NULL,
-                kickoff TEXT NOT NULL,
+                raw_line TEXT NOT NULL,
                 home TEXT NOT NULL,
+                hdp_text TEXT NOT NULL,
                 away TEXT NOT NULL,
-                hdp_line TEXT NOT NULL,
-                home_hdp_odds REAL NOT NULL,
-                away_hdp_odds REAL NOT NULL,
-                ou_line TEXT NOT NULL,
-                over_odds REAL NOT NULL,
-                under_odds REAL NOT NULL,
+                ou_text TEXT NOT NULL,
+                home_odds REAL NOT NULL DEFAULT 1.90,
+                away_odds REAL NOT NULL DEFAULT 1.90,
+                over_odds REAL NOT NULL DEFAULT 1.90,
+                under_odds REAL NOT NULL DEFAULT 1.90,
                 status TEXT NOT NULL DEFAULT 'OPEN'
             )
             """
@@ -44,65 +79,147 @@ def init_db():
             """
             CREATE TABLE IF NOT EXISTS slips (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
                 created_at TEXT NOT NULL,
                 slip_type TEXT NOT NULL,
-                stake INTEGER NOT NULL,
+                stake REAL NOT NULL,
                 gross_payout REAL NOT NULL,
                 tax_amount REAL NOT NULL,
                 net_payout REAL NOT NULL,
                 legs_json TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'PENDING'
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                settled_credited INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (user_id) REFERENCES users(id)
             )
             """
         )
-        count = conn.execute("SELECT COUNT(*) AS c FROM matches").fetchone()["c"]
-        if count == 0:
-            seed_matches = [
-                ("Premier League", "22:00", "Arsenal", "Chelsea", "-0.5", 1.92, 1.94, "2.5", 1.88, 1.96),
-                ("Premier League", "00:30", "Liverpool", "Man City", "-0.25", 1.95, 1.90, "3.0", 1.90, 1.92),
-                ("La Liga", "01:30", "Real Madrid", "Sevilla", "-1.25", 1.86, 1.98, "3.0", 1.85, 1.97),
-                ("Serie A", "02:15", "Inter Milan", "Napoli", "-0.5", 1.90, 1.95, "2.5", 1.94, 1.88),
-                ("Bundesliga", "21:00", "Dortmund", "Leipzig", "0.0", 1.93, 1.92, "2.75", 1.89, 1.93),
-                ("Ligue 1", "02:30", "PSG", "Lyon", "-1.5", 1.88, 1.96, "3.25", 1.91, 1.90),
-            ]
-            conn.executemany(
-                """
-                INSERT INTO matches
-                (league, kickoff, home, away, hdp_line, home_hdp_odds, away_hdp_odds, ou_line, over_odds, under_odds)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                seed_matches,
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                entry_type TEXT NOT NULL,
+                amount REAL NOT NULL,
+                balance_after REAL NOT NULL,
+                detail TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id)
             )
+            """
+        )
+
+        # Safe migration if upgrading from older schema
+        slip_cols = _table_columns(conn, "slips")
+        if "user_id" not in slip_cols:
+            conn.execute("ALTER TABLE slips ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+        if "settled_credited" not in slip_cols:
+            conn.execute("ALTER TABLE slips ADD COLUMN settled_credited INTEGER NOT NULL DEFAULT 0")
+
+        if conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"] == 0:
+            conn.executemany(
+                "INSERT INTO users (username, balance, note) VALUES (?, ?, ?)",
+                [
+                    ("user01", 500000, "Demo account"),
+                    ("user02", 250000, "Demo account"),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) AS c FROM matches").fetchone()["c"] == 0:
+            seed_lines = [
+                "PSG 1-50 Vs လိုင်ယွန်/4+20",
+                "ဘိုင်ယန် 1-80 Vs ဟော့ဖန်ဟိန်း/4-20",
+                "အာဆင်နယ် 0-50 Vs ချဲလ်ဆီး/2+80",
+                "လီဗာပူး 0-25 Vs မန်စီးတီး/3=",
+            ]
+            for line in seed_lines:
+                parsed = parse_match_line(line)
+                conn.execute(
+                    """
+                    INSERT INTO matches
+                    (raw_line, home, hdp_text, away, ou_text, home_odds, away_odds, over_odds, under_odds)
+                    VALUES (?, ?, ?, ?, ?, 1.90, 1.90, 1.90, 1.90)
+                    """,
+                    (line, parsed["home"], parsed["hdp_text"], parsed["away"], parsed["ou_text"]),
+                )
+
+
+def parse_match_line(line: str) -> dict:
+    """
+    Parses lines like:
+      PSG 1-50 Vs လိုင်ယွန်/4+20
+      ဘိုင်ယန် 1-80 Vs ဟော့ဖန်ဟိန်း/4-20
+    """
+    cleaned = " ".join(line.strip().split())
+    parts = re.split(r"\s+(?:vs|v|VS|Vs)\s+", cleaned, maxsplit=1)
+    if len(parts) != 2:
+        return {"home": cleaned, "hdp_text": "-", "away": "", "ou_text": "-"}
+
+    left, right = parts[0].strip(), parts[1].strip()
+    if "/" in right:
+        away, ou_text = [x.strip() for x in right.split("/", 1)]
+    else:
+        away, ou_text = right, "-"
+
+    # Extract trailing handicap token like 1-50, 0-25, 1+20, =, 0=
+    m = re.match(r"^(.*?)\s+([+-]?\d*(?:[+-]\d+|=))$", left)
+    if m:
+        home = m.group(1).strip()
+        hdp_text = m.group(2).strip()
+    else:
+        home = left
+        hdp_text = "-"
+
+    return {"home": home, "hdp_text": hdp_text, "away": away, "ou_text": ou_text or "-"}
+
+
+def record_ledger(conn, user_id: int, entry_type: str, amount: float, detail: str):
+    bal = conn.execute("SELECT balance FROM users WHERE id = ?", (user_id,)).fetchone()["balance"]
+    conn.execute(
+        """
+        INSERT INTO ledger (user_id, created_at, entry_type, amount, balance_after, detail)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (user_id, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), entry_type, amount, bal, detail),
+    )
+
+
+def adjust_user_balance(user_id: int, delta: float, entry_type: str, detail: str):
+    with get_conn() as conn:
+        conn.execute("UPDATE users SET balance = balance + ? WHERE id = ?", (delta, user_id))
+        record_ledger(conn, user_id, entry_type, delta, detail)
 
 
 def init_session():
     if "slip_mode" not in st.session_state:
-        st.session_state.slip_mode = "MIX"  # "SINGLE" or "MIX"
+        st.session_state.slip_mode = "MIX"
     if "legs" not in st.session_state:
-        st.session_state.legs = []  # list of dicts: key, match_id, label, market, side, odds
+        st.session_state.legs = []
+    if "active_user_id" not in st.session_state:
+        with get_conn() as conn:
+            row = conn.execute("SELECT id FROM users ORDER BY id ASC LIMIT 1").fetchone()
+            st.session_state.active_user_id = row["id"] if row else None
 
 
 def toggle_leg(leg: dict):
     mode = st.session_state.slip_mode
     existing_idx = next((i for i, x in enumerate(st.session_state.legs) if x["key"] == leg["key"]), None)
-
     if existing_idx is not None:
         st.session_state.legs.pop(existing_idx)
         return
 
-    # Remove another selection from the same match so one slip doesn't conflict
+    # Prevent conflicting picks from the same match
     st.session_state.legs = [x for x in st.session_state.legs if x["match_id"] != leg["match_id"]]
 
     if mode == "SINGLE":
         st.session_state.legs = [leg]
     else:
         if len(st.session_state.legs) >= MAX_MIX_LEGS:
-            st.toast(f"မောင်းအတွက် အများဆုံး {MAX_MIX_LEGS} သင်းသာ ရွေးချယ်နိုင်ပါသည်။", icon="⚠️")
+            st.toast(f"မောင်းအတွက် အများဆုံး {MAX_MIX_LEGS} သင်းသာ ရွေးနိုင်ပါသည်။", icon="⚠️")
             return
         st.session_state.legs.append(leg)
 
 
-def calc_payout(mode: str, stake: int, legs: list[dict]):
+def calc_payout(mode: str, stake: float, legs: list[dict]):
     if not legs or stake <= 0:
         return 0.0, 0.0, 0.0
     if mode == "SINGLE":
@@ -116,142 +233,176 @@ def calc_payout(mode: str, stake: int, legs: list[dict]):
     return gross, tax, net
 
 
-def validate_slip(mode: str, stake: int, legs: list[dict]) -> list[str]:
+def validate_slip(mode: str, stake: float, legs: list[dict], user_balance: float) -> list[str]:
     errors = []
     if stake <= 0:
-        errors.append("လောင်းကြေးပမာဏ ထည့်ပါ။")
+        errors.append("လောင်းကြေး ထည့်ပါ။")
     if stake > MAX_STAKE:
-        errors.append(f"အများဆုံး လောင်းကြေးမှာ {MAX_STAKE:,} ကျပ် ဖြစ်ပါသည်။")
+        errors.append(f"Max limit မှာ {MAX_STAKE:,} ကျပ် ဖြစ်ပါသည်။")
+    if stake > user_balance:
+        errors.append(f"User လက်ကျန်ငွေ မလုံလောက်ပါ ({user_balance:,.0f} ကျပ်)။")
 
     if mode == "SINGLE":
         if len(legs) != 1:
-            errors.append("ဘော်ဒီအတွက် ၁ သင်းသာ ရွေးချယ်ပါ။")
+            errors.append("ဘော်ဒီအတွက် ၁ သင်းသာ ရွေးပါ။")
     else:
         if not (MIN_MIX_LEGS <= len(legs) <= MAX_MIX_LEGS):
-            errors.append(f"မောင်းအတွက် {MIN_MIX_LEGS} သင်းမှ {MAX_MIX_LEGS} သင်းအတွင်း ရွေးချယ်ရပါမည်။")
-        has_hdp = any(leg["market"] == "HDP" for leg in legs)
-        if not has_hdp:
-            errors.append("ဂိုးပေါင်း (O/U) ချည်းသာ ရွေး၍မရပါ — အနည်းဆုံး ရိုးရိုး (ဘော်ဒီ/HDP) ၁ သင်း ပါဝင်ရပါမည်။")
+            errors.append(f"မောင်းအတွက် {MIN_MIX_LEGS}–{MAX_MIX_LEGS} သင်း ရွေးရပါမည်။")
+        if not any(leg["market"] == "HDP" for leg in legs):
+            errors.append("ဂိုးပေါင်းချည်း ရွေးမရပါ — ဘော်ဒီ/HDP အနည်းဆုံး ၁ သင်း ပါရပါမည်။")
     return errors
 
 
-def save_slip(mode: str, stake: int, legs: list[dict]):
+def place_slip(user_id: int, mode: str, stake: float, legs: list[dict]):
     gross, tax, net = calc_payout(mode, stake, legs)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with get_conn() as conn:
-        conn.execute(
+        bal = conn.execute("SELECT balance FROM users WHERE id = ?", (user_id,)).fetchone()["balance"]
+        if bal < stake:
+            raise ValueError("Insufficient balance")
+        new_bal = bal - stake
+        conn.execute("UPDATE users SET balance = ? WHERE id = ?", (new_bal, user_id))
+        cur = conn.execute(
             """
-            INSERT INTO slips (created_at, slip_type, stake, gross_payout, tax_amount, net_payout, legs_json, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')
+            INSERT INTO slips
+            (user_id, created_at, slip_type, stake, gross_payout, tax_amount, net_payout, legs_json, status, settled_credited)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0)
             """,
-            (
-                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                mode,
-                stake,
-                gross,
-                tax,
-                net,
-                json.dumps(legs, ensure_ascii=False),
-            ),
+            (user_id, now, mode, stake, gross, tax, net, json.dumps(legs, ensure_ascii=False)),
         )
+        slip_id = cur.lastrowid
+        record_ledger(conn, user_id, "BET_DEBIT", -stake, f"Slip #{slip_id} ({mode}) stake deducted")
 
 
-def render_matches_tab():
+def settle_slip(slip_id: int, new_status: str):
+    with get_conn() as conn:
+        slip = conn.execute("SELECT * FROM slips WHERE id = ?", (slip_id,)).fetchone()
+        if not slip:
+            return
+        user_id = slip["user_id"]
+        net = float(slip["net_payout"])
+        credited = int(slip["settled_credited"])
+
+        if new_status == "WIN":
+            if credited == 0:
+                conn.execute("UPDATE users SET balance = balance + ? WHERE id = ?", (net, user_id))
+                conn.execute("UPDATE slips SET status = 'WIN', settled_credited = 1 WHERE id = ?", (slip_id,))
+                record_ledger(conn, user_id, "WIN_CREDIT", +net, f"Slip #{slip_id} (+) credited")
+            else:
+                conn.execute("UPDATE slips SET status = 'WIN' WHERE id = ?", (slip_id,))
+        else:
+            # Revert previous credit if changing away from WIN
+            if credited == 1:
+                conn.execute("UPDATE users SET balance = balance - ? WHERE id = ?", (net, user_id))
+                record_ledger(conn, user_id, "REVERT_CREDIT", -net, f"Slip #{slip_id} credit reverted")
+            conn.execute("UPDATE slips SET status = ?, settled_credited = 0 WHERE id = ?", (new_status, slip_id))
+
+
+def render_matches_compact():
     with get_conn() as conn:
         matches = [dict(r) for r in conn.execute("SELECT * FROM matches ORDER BY id DESC").fetchall()]
 
-    leagues = ["All"] + sorted({m["league"] for m in matches})
-    col_f1, col_f2 = st.columns([2, 1])
-    selected_league = col_f1.selectbox("လိဂ်ရွေးရန်", leagues)
-    search_q = col_f2.text_input("အသင်းရှာရန်", placeholder="ဥပမာ- Arsenal")
-
-    filtered = [
-        m
-        for m in matches
-        if (selected_league == "All" or m["league"] == selected_league)
-        and (not search_q or search_q.lower() in m["home"].lower() or search_q.lower() in m["away"].lower())
-    ]
+    if not matches:
+        st.info("ပွဲစဉ် မရှိသေးပါ။ Admin tab မှ ထည့်သွင်းပါ။")
+        return
 
     selected_keys = {x["key"] for x in st.session_state.legs}
 
-    for m in filtered:
-        with st.container(border=True):
-            top1, top2 = st.columns([3, 1])
-            top1.markdown(f"**{m['league']}** · `{m['kickoff']}` · **{m['home']} vs {m['away']}**")
-            top2.caption(f"Status: {m['status']}")
+    st.markdown(
+        '<div class="mix-header">555 MIX BOARD (NO LEAGUE SPLIT) — နှိပ်၍ ရွေးပါ</div>',
+        unsafe_allow_html=True,
+    )
 
-            c1, c2, c3, c4 = st.columns(4)
+    for m in matches:
+        line_text = m["raw_line"] or f"{m['home']} {m['hdp_text']} Vs {m['away']}/{m['ou_text']}"
+        st.markdown(f'<div class="mix-line"><b>#{m["id"]}</b> {line_text}</div>', unsafe_allow_html=True)
 
-            k_h_hdp = f"{m['id']}_HDP_HOME"
-            if c1.button(
-                f"HDP {m['home']} ({m['hdp_line']}) @ {m['home_hdp_odds']}",
-                key=k_h_hdp,
-                type="primary" if k_h_hdp in selected_keys else "secondary",
-                use_container_width=True,
-            ):
-                toggle_leg({
-                    "key": k_h_hdp,
-                    "match_id": m["id"],
-                    "label": f"{m['home']} vs {m['away']} - {m['home']} HDP ({m['hdp_line']})",
-                    "market": "HDP",
-                    "odds": m["home_hdp_odds"],
-                })
-                st.rerun()
+        c1, c2, c3, c4 = st.columns(4)
 
-            k_a_hdp = f"{m['id']}_HDP_AWAY"
-            if c2.button(
-                f"HDP {m['away']} @ {m['away_hdp_odds']}",
-                key=k_a_hdp,
-                type="primary" if k_a_hdp in selected_keys else "secondary",
-                use_container_width=True,
-            ):
-                toggle_leg({
-                    "key": k_a_hdp,
-                    "match_id": m["id"],
-                    "label": f"{m['home']} vs {m['away']} - {m['away']} HDP ({m['hdp_line']})",
-                    "market": "HDP",
-                    "odds": m["away_hdp_odds"],
-                })
-                st.rerun()
+        k_h = f"{m['id']}_HDP_HOME"
+        if c1.button(
+            f"HDP {m['home']} ({m['hdp_text']})",
+            key=k_h,
+            type="primary" if k_h in selected_keys else "secondary",
+            use_container_width=True,
+        ):
+            toggle_leg({
+                "key": k_h, "match_id": m["id"], "market": "HDP",
+                "label": f"{m['home']} HDP ({m['hdp_text']})", "odds": float(m["home_odds"]),
+            })
+            st.rerun()
 
-            k_over = f"{m['id']}_OU_OVER"
-            if c3.button(
-                f"Over {m['ou_line']} @ {m['over_odds']}",
-                key=k_over,
-                type="primary" if k_over in selected_keys else "secondary",
-                use_container_width=True,
-            ):
-                toggle_leg({
-                    "key": k_over,
-                    "match_id": m["id"],
-                    "label": f"{m['home']} vs {m['away']} - Over {m['ou_line']}",
-                    "market": "OU",
-                    "odds": m["over_odds"],
-                })
-                st.rerun()
+        k_a = f"{m['id']}_HDP_AWAY"
+        if c2.button(
+            f"HDP {m['away'] or 'Away'}",
+            key=k_a,
+            type="primary" if k_a in selected_keys else "secondary",
+            use_container_width=True,
+        ):
+            toggle_leg({
+                "key": k_a, "match_id": m["id"], "market": "HDP",
+                "label": f"{m['away'] or 'Away'} HDP ({m['hdp_text']})", "odds": float(m["away_odds"]),
+            })
+            st.rerun()
 
-            k_under = f"{m['id']}_OU_UNDER"
-            if c4.button(
-                f"Under {m['ou_line']} @ {m['under_odds']}",
-                key=k_under,
-                type="primary" if k_under in selected_keys else "secondary",
-                use_container_width=True,
-            ):
-                toggle_leg({
-                    "key": k_under,
-                    "match_id": m["id"],
-                    "label": f"{m['home']} vs {m['away']} - Under {m['ou_line']}",
-                    "market": "OU",
-                    "odds": m["under_odds"],
-                })
-                st.rerun()
+        k_o = f"{m['id']}_OU_OVER"
+        if c3.button(
+            f"Over ({m['ou_text']})",
+            key=k_o,
+            type="primary" if k_o in selected_keys else "secondary",
+            use_container_width=True,
+        ):
+            toggle_leg({
+                "key": k_o, "match_id": m["id"], "market": "OU",
+                "label": f"{m['home']} Over ({m['ou_text']})", "odds": float(m["over_odds"]),
+            })
+            st.rerun()
+
+        k_u = f"{m['id']}_OU_UNDER"
+        if c4.button(
+            f"Under ({m['ou_text']})",
+            key=k_u,
+            type="primary" if k_u in selected_keys else "secondary",
+            use_container_width=True,
+        ):
+            toggle_leg({
+                "key": k_u, "match_id": m["id"], "market": "OU",
+                "label": f"{m['home']} Under ({m['ou_text']})", "odds": float(m["under_odds"]),
+            })
+            st.rerun()
 
 
-def render_slip_sidebar():
-    st.markdown("### 🎟️ Bet Slip")
+def render_sidebar_slip():
+    with get_conn() as conn:
+        users = [dict(r) for r in conn.execute("SELECT * FROM users ORDER BY username ASC").fetchall()]
+
+    if not users:
+        st.warning("User account မရှိသေးပါ။")
+        return
+
+    user_map = {u["id"]: u for u in users}
+    user_ids = [u["id"] for u in users]
+    if st.session_state.active_user_id not in user_map:
+        st.session_state.active_user_id = user_ids[0]
+
+    selected_uid = st.selectbox(
+        "👤 User Account",
+        options=user_ids,
+        index=user_ids.index(st.session_state.active_user_id),
+        format_func=lambda uid: f"{user_map[uid]['username']} ({user_map[uid]['balance']:,.0f} ကျပ်)",
+    )
+    st.session_state.active_user_id = selected_uid
+    active_user = user_map[selected_uid]
+
+    st.markdown(
+        f'<div class="user-card"><b>{active_user["username"]}</b><br>လက်ကျန်ငွေ: <b>{active_user["balance"]:,.0f} ကျပ်</b></div>',
+        unsafe_allow_html=True,
+    )
+
     mode = st.radio(
         "အမျိုးအစား",
         options=["MIX", "SINGLE"],
-        format_func=lambda x: "မောင်း (3–7 သင်း · အကောက် 20%)" if x == "MIX" else "ဘော်ဒီ (1 သင်း)",
+        format_func=lambda x: "မောင်း (3–7 · 20%)" if x == "MIX" else "ဘော်ဒီ (1)",
         index=0 if st.session_state.slip_mode == "MIX" else 1,
     )
     if mode != st.session_state.slip_mode:
@@ -261,154 +412,201 @@ def render_slip_sidebar():
         st.rerun()
 
     legs = st.session_state.legs
-    hdp_count = sum(1 for x in legs if x["market"] == "HDP")
-    ou_count = sum(1 for x in legs if x["market"] == "OU")
-
-    st.caption(f"ရွေးထားသော အသင်း: **{len(legs)}** | ဘော်ဒီ(HDP): **{hdp_count}** | ဂိုးပေါင်း(O/U): **{ou_count}**")
+    hdp_cnt = sum(1 for x in legs if x["market"] == "HDP")
+    st.caption(f"ရွေးပြီး: {len(legs)} | HDP: {hdp_cnt} | O/U: {len(legs) - hdp_cnt}")
 
     for i, leg in enumerate(legs):
         col_l, col_r = st.columns([5, 1])
-        col_l.write(f"{i+1}. {leg['label']} (`{leg['odds']}`)")
+        col_l.caption(f"{i+1}. {leg['label']} [{leg['market']}]")
         if col_r.button("✕", key=f"rm_{leg['key']}"):
             st.session_state.legs.pop(i)
             st.rerun()
 
-    stake = st.number_input(
-        "လောင်းကြေး (MMK)",
-        min_value=0,
-        max_value=MAX_STAKE,
-        step=5000,
-        value=10000,
-        help=f"Max limit: {MAX_STAKE:,} MMK",
-    )
+    stake = st.number_input("လောင်းကြေး (Max 100,000)", min_value=0, max_value=MAX_STAKE, step=5000, value=10000)
+    gross, tax, net = calc_payout(mode, float(stake), legs)
 
-    gross, tax, net = calc_payout(mode, int(stake), legs)
-    st.divider()
-    st.write(f"Gross Payout: **{gross:,.0f} MMK**")
+    st.write(f"Gross: **{gross:,.0f}**")
     if mode == "MIX":
-        st.write(f"အကောက် (20%): **-{tax:,.0f} MMK**")
-    st.write(f"ခန့်မှန်းအနိုင်ငွေ (Net): **{net:,.0f} MMK**")
+        st.write(f"အကောက် 20%: **-{tax:,.0f}**")
+    st.write(f"(+) ခန့်မှန်း: **{net:,.0f} ကျပ်**")
 
-    errors = validate_slip(mode, int(stake), legs)
-    for err in errors:
-        st.error(err)
+    errors = validate_slip(mode, float(stake), legs, float(active_user["balance"]))
+    for e in errors:
+        st.error(e)
 
-    b1, b2 = st.columns(2)
-    if b1.button("စလစ်တင်မည်", type="primary", disabled=bool(errors), use_container_width=True):
-        save_slip(mode, int(stake), legs)
+    c1, c2 = st.columns(2)
+    if c1.button("ထိုးမည်", type="primary", disabled=bool(errors), use_container_width=True):
+        place_slip(selected_uid, mode, float(stake), legs)
         st.session_state.legs = []
-        st.success("စလစ်သိမ်းဆည်းပြီးပါပြီ။")
+        st.success("လောင်းကြေးနှုတ်ပြီး စလစ်တင်ပြီးပါပြီ။")
         st.rerun()
-    if b2.button("ရှင်းမည်", use_container_width=True):
+    if c2.button("ရှင်း", use_container_width=True):
         st.session_state.legs = []
         st.rerun()
 
 
-def render_manual_admin_tab():
-    st.subheader("Manual ကြေးထည့်ရန် (No API)")
-    with st.form("add_match_form", clear_on_submit=True):
-        c1, c2, c3 = st.columns(3)
-        league = c1.text_input("လိဂ်", value="Premier League")
-        kickoff = c2.text_input("ကန်ချိန်", value="23:00")
-        home = c3.text_input("အိမ်ရှင်အသင်း")
+def render_admin_tab():
+    st.subheader("Admin — ကြေးတန်းစာရင်း ထည့်သွင်းခြင်း")
+    st.caption("ဥပမာ: `PSG 1-50 Vs လိုင်ယွန်/4+20` (တစ်ကြောင်းချင်း သို့မဟုတ် အများအပြား ကူးထည့်နိုင်)")
 
-        c4, c5, c6, c7 = st.columns(4)
-        away = c4.text_input("ဧည့်သည်အသင်း")
-        hdp_line = c5.text_input("ဘော်ဒီကြေး (HDP)", value="-0.5")
-        home_hdp_odds = c6.number_input("အိမ်ရှင် Odds", min_value=1.01, value=1.90, step=0.01)
-        away_hdp_odds = c7.number_input("ဧည့်သည် Odds", min_value=1.01, value=1.95, step=0.01)
+    with st.form("bulk_odds_form", clear_on_submit=True):
+        raw_text = st.text_area(
+            "ကြေးစာရင်း",
+            height=130,
+            placeholder="PSG 1-50 Vs လိုင်ယွန်/4+20\nဘိုင်ယန် 1-80 Vs ဟော့ဖန်ဟိန်း/4-20",
+        )
+        col_o1, col_o2, col_o3, col_o4 = st.columns(4)
+        h_odds = col_o1.number_input("Home Odds", value=1.90, step=0.01)
+        a_odds = col_o2.number_input("Away Odds", value=1.90, step=0.01)
+        o_odds = col_o3.number_input("Over Odds", value=1.90, step=0.01)
+        u_odds = col_o4.number_input("Under Odds", value=1.90, step=0.01)
 
-        c8, c9, c10 = st.columns(3)
-        ou_line = c8.text_input("ဂိုးပေါင်းကြေး (O/U)", value="2.5")
-        over_odds = c9.number_input("Over Odds", min_value=1.01, value=1.90, step=0.01)
-        under_odds = c10.number_input("Under Odds", min_value=1.01, value=1.92, step=0.01)
-
-        submitted = st.form_submit_button("ပွဲစဉ်ထည့်မည်", type="primary")
-        if submitted:
-            if not home.strip() or not away.strip():
-                st.error("အိမ်ရှင်နှင့် ဧည့်သည်အသင်း အမည်ထည့်ပါ။")
+        if st.form_submit_button("စာရင်းသွင်းမည်", type="primary"):
+            lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+            if not lines:
+                st.error("ကြေးစာရင်း ထည့်ပါ။")
             else:
                 with get_conn() as conn:
-                    conn.execute(
-                        """
-                        INSERT INTO matches
-                        (league, kickoff, home, away, hdp_line, home_hdp_odds, away_hdp_odds, ou_line, over_odds, under_odds)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            league.strip(),
-                            kickoff.strip(),
-                            home.strip(),
-                            away.strip(),
-                            hdp_line.strip(),
-                            float(home_hdp_odds),
-                            float(away_hdp_odds),
-                            ou_line.strip(),
-                            float(over_odds),
-                            float(under_odds),
-                        ),
-                    )
-                st.success("ပွဲစဉ် ထည့်သွင်းပြီးပါပြီ။")
+                    for ln in lines:
+                        p = parse_match_line(ln)
+                        conn.execute(
+                            """
+                            INSERT INTO matches
+                            (raw_line, home, hdp_text, away, ou_text, home_odds, away_odds, over_odds, under_odds)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (ln, p["home"], p["hdp_text"], p["away"], p["ou_text"], h_odds, a_odds, o_odds, u_odds),
+                        )
+                st.success(f"ပွဲစဉ် {len(lines)} ခု ထည့်ပြီးပါပြီ။")
                 st.rerun()
 
     st.divider()
-    st.subheader("ရှိပြီးသား ပွဲစဉ်များ ဖျက်ရန်")
+    st.subheader("ပွဲစဉ်များ ဖျက်ရန်")
     with get_conn() as conn:
-        rows = [dict(r) for r in conn.execute("SELECT id, league, kickoff, home, away, hdp_line, ou_line FROM matches ORDER BY id DESC").fetchall()]
+        rows = [dict(r) for r in conn.execute("SELECT id, raw_line FROM matches ORDER BY id DESC").fetchall()]
     for r in rows:
-        col_a, col_b = st.columns([6, 1])
-        col_a.write(f"#{r['id']} | {r['league']} ({r['kickoff']}) — **{r['home']} vs {r['away']}** | HDP: {r['hdp_line']} | O/U: {r['ou_line']}")
-        if col_b.button("ဖျက်", key=f"del_m_{r['id']}"):
+        c1, c2 = st.columns([8, 1])
+        c1.write(f"#{r['id']} — {r['raw_line']}")
+        if c2.button("ဖျက်", key=f"del_m_{r['id']}"):
             with get_conn() as conn:
                 conn.execute("DELETE FROM matches WHERE id = ?", (r["id"],))
             st.rerun()
 
 
-def render_history_tab():
-    st.subheader("စလစ်မှတ်တမ်း (History)")
+def render_users_tab():
+    st.subheader("User Accounts & Balance Management")
+    with st.form("create_user_form", clear_on_submit=True):
+        c1, c2, c3 = st.columns([2, 2, 1])
+        uname = c1.text_input("Username")
+        init_bal = c2.number_input("စတင်ထည့်မည့် ငွေပမာဏ", min_value=0.0, value=100000.0, step=10000.0)
+        note = c3.text_input("မှတ်ချက်", value="")
+        if st.form_submit_button("Account ဖွင့်မည်", type="primary"):
+            if not uname.strip():
+                st.error("Username ထည့်ပါ။")
+            else:
+                try:
+                    with get_conn() as conn:
+                        cur = conn.execute(
+                            "INSERT INTO users (username, balance, note) VALUES (?, ?, ?)",
+                            (uname.strip(), float(init_bal), note.strip()),
+                        )
+                        record_ledger(conn, cur.lastrowid, "OPENING_BALANCE", float(init_bal), "Account created")
+                    st.success("Account ဖွင့်ပြီးပါပြီ။")
+                    st.rerun()
+                except sqlite3.IntegrityError:
+                    st.error("ဒီ Username ရှိပြီးသား ဖြစ်နေပါတယ်။")
+
+    st.divider()
     with get_conn() as conn:
-        slips = [dict(r) for r in conn.execute("SELECT * FROM slips ORDER BY id DESC").fetchall()]
+        users = [dict(r) for r in conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()]
+
+    for u in users:
+        with st.container(border=True):
+            c1, c2, c3, c4 = st.columns([2, 2, 2, 2])
+            c1.markdown(f"**{u['username']}**  \n`{u['note']}`")
+            c2.metric("လက်ကျန်ငွေ", f"{u['balance']:,.0f} ကျပ်")
+            adj_amt = c3.number_input("ထည့်/နုတ် ပမာဏ", min_value=0.0, step=10000.0, value=50000.0, key=f"adj_{u['id']}")
+            with c4:
+                b_add, b_sub = st.columns(2)
+                if b_add.button("(+) ထည့်", key=f"add_{u['id']}", use_container_width=True):
+                    adjust_user_balance(u["id"], +float(adj_amt), "MANUAL_TOPUP", "Admin top-up")
+                    st.rerun()
+                if b_sub.button("(-) နုတ်", key=f"sub_{u['id']}", use_container_width=True):
+                    adjust_user_balance(u["id"], -float(adj_amt), "MANUAL_DEDUCT", "Admin deduct")
+                    st.rerun()
+
+    st.divider()
+    st.subheader("Balance Ledger (အဝင်/အထွက် မှတ်တမ်း)")
+    with get_conn() as conn:
+        logs = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT l.*, u.username
+                FROM ledger l JOIN users u ON l.user_id = u.id
+                ORDER BY l.id DESC LIMIT 100
+                """
+            ).fetchall()
+        ]
+    if logs:
+        st.dataframe(logs, use_container_width=True, hide_index=True)
+
+
+def render_history_tab():
+    st.subheader("စလစ်မှတ်တမ်း & Settlement")
+    with get_conn() as conn:
+        slips = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT s.*, u.username
+                FROM slips s JOIN users u ON s.user_id = u.id
+                ORDER BY s.id DESC
+                """
+            ).fetchall()
+        ]
 
     if not slips:
-        st.info("စလစ်မှတ်တမ်း မရှိသေးပါ။")
+        st.info("စလစ် မရှိသေးပါ။")
         return
 
     for s in slips:
         legs = json.loads(s["legs_json"])
         with st.container(border=True):
-            c1, c2, c3 = st.columns([3, 2, 2])
-            c1.markdown(f"**Slip #{s['id']}** · `{s['slip_type']}` · Status: **`{s['status']}`**")
+            c1, c2, c3 = st.columns([3, 2, 3])
+            c1.markdown(f"**#{s['id']}** · `{s['username']}` · `{s['slip_type']}` · **`{s['status']}`**")
             c2.caption(s["created_at"])
-            c3.write(f"Stake: **{s['stake']:,}** → Net: **{s['net_payout']:,.0f}**")
+            c3.write(f"Stake: **-{s['stake']:,.0f}** | (+) Win: **+{s['net_payout']:,.0f}**")
 
             for leg in legs:
-                st.caption(f"• {leg['label']} ({leg['market']}) @ {leg['odds']}")
+                st.caption(f"• {leg['label']} ({leg['market']})")
 
             b1, b2, b3 = st.columns(3)
-            for label, status_val, btn in [
-                ("WIN", "WIN", b1),
-                ("LOSE", "LOSE", b2),
-                ("PENDING", "PENDING", b3),
-            ]:
-                if btn.button(f"Mark {label}", key=f"st_{s['id']}_{status_val}", use_container_width=True):
-                    with get_conn() as conn:
-                        conn.execute("UPDATE slips SET status = ? WHERE id = ?", (status_val, s["id"]))
-                    st.rerun()
+            if b1.button("WIN (+ ပေါင်း)", key=f"win_{s['id']}", use_container_width=True):
+                settle_slip(s["id"], "WIN")
+                st.rerun()
+            if b2.button("LOSE", key=f"lose_{s['id']}", use_container_width=True):
+                settle_slip(s["id"], "LOSE")
+                st.rerun()
+            if b3.button("PENDING", key=f"pend_{s['id']}", use_container_width=True):
+                settle_slip(s["id"], "PENDING")
+                st.rerun()
 
 
 init_db()
 init_session()
 
-st.title("⚽ 555 Mix Local (Streamlit)")
-st.caption("Manual Odds · မောင်း 3–7 သင်း · အကောက် 20% · ဘော်ဒီ/HDP အနည်းဆုံး 1 သင်း · Max Limit 100,000 MMK")
+st.title("⚽ 555 Mix Compact (Streamlit)")
 
 with st.sidebar:
-    render_slip_sidebar()
+    render_sidebar_slip()
 
-tab_matches, tab_admin, tab_history = st.tabs(["📋 ပွဲစဉ်များ", "🛠️ Manual ကြေးထည့်ရန်", "🧾 စလစ်မှတ်တမ်း"])
-with tab_matches:
-    render_matches_tab()
-with tab_admin:
-    render_manual_admin_tab()
-with tab_history:
+t1, t2, t3, t4 = st.tabs(["📋 ကြေးစာရင်း", "🛠️ Admin ထည့်ရန်", "👤 Users & Balance", "🧾 စလစ်မှတ်တမ်း"])
+with t1:
+    render_matches_compact()
+with t2:
+    render_admin_tab()
+with t3:
+    render_users_tab()
+with t4:
     render_history_tab()
