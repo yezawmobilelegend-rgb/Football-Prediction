@@ -270,11 +270,16 @@ def settle_slip(slip_id: int, new_status: str):
 
 
 def verify_admin_password(plain: str) -> bool:
-    expected = st.secrets.get("admin", {}).get("password_hash", "")
-    if not expected:
-        return False
-    actual = hashlib.sha256(plain.encode("utf-8")).hexdigest()
-    return hmac.compare_digest(actual, expected)
+    admin_cfg = st.secrets.get("admin", {})
+    plain_expected = str(admin_cfg.get("password", "") or "")
+    if plain_expected:
+        return hmac.compare_digest(plain, plain_expected)
+
+    hash_expected = str(admin_cfg.get("password_hash", "") or "")
+    if hash_expected:
+        actual = hashlib.sha256(plain.encode("utf-8")).hexdigest()
+        return hmac.compare_digest(actual, hash_expected)
+    return False
 
 
 def toggle_leg(leg: dict):
